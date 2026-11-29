@@ -90,6 +90,20 @@
       "bin_edges": [20.0, 80.0],
       "bin_labels": ["low", "normal", "high"]
     },
+    "classifier": {
+      "whisper_rms_db": -32.0,
+      "loud_rms_db": -14.0,
+      "loud_centroid_hz": 1800.0,
+      "lexical_weight": 0.60,
+      "prosody_weight": 0.40,
+      "secondary_threshold": 0.22,
+      "tie_min_raw_score": 0.25,
+      "tie_margin": 0.08,
+      "arousal_f0_iqr_st_scale": 8.0,
+      "arousal_rate_min": 2.0,
+      "arousal_rate_span": 10.0,
+      "abstain_on_pitch_energy_contradiction": true
+    },
     "packager": {
       "val_ratio": 0.05,
       "block_size": 20,
