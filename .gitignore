@@ -54,6 +54,9 @@ checkpoints/
 configs/profiles/*.json
 !configs/profiles/profile.example.json
 
+# --- Local Speaker Reports ---
+reports/enrichment_kurisu/
+
 
 # --- Logs, Temp & OS Files ---
 *.log

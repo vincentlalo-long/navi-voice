@@ -8,6 +8,37 @@ import numpy as np
 import scipy.signal
 from .base import BaseSlicer, merge_short_segments, validate_intervals
 from .. import cuda_utils  # Ensure CUDA shared libraries are pre-loaded
+from ..enrichment.lang_profiles import normalize_language_code
+
+_SENTENCE_END_CHARS: Tuple[str, ...] = ("。", "！", "？", "!", "?", "…", "\n")
+_CLAUSE_PUNCT_CHARS: Tuple[str, ...] = ("、", ",", ";")
+_NON_TERMINAL_ABBREVS = frozenset({
+    "mr.",
+    "mrs.",
+    "ms.",
+    "dr.",
+    "prof.",
+    "sr.",
+    "jr.",
+    "st.",
+    "vs.",
+    "etc.",
+    "e.g.",
+    "i.e.",
+    "u.s.",
+    "u.k.",
+    "tp.",
+})
+_DECIMAL_TOKEN_RE = re.compile(r"^\d+\.\d+$")
+_SURROUNDING_QUOTES_BRACKETS = "\"'”’」』）)]“‘「『（(["
+
+
+def _normalize_whisper_language(language: Optional[str]) -> Optional[str]:
+    """Resolve concrete language tag to an ISO base code, or None for auto-detection."""
+    if language is None:
+        return None
+    norm = normalize_language_code(str(language))
+    return None if norm == "generic" else norm
 
 
 class WhisperXSlicer(BaseSlicer):
@@ -27,7 +58,7 @@ class WhisperXSlicer(BaseSlicer):
         model_size: str = "base",
         device: str = "cuda",
         compute_type: str = "float16",
-        language: str = "ja",
+        language: Optional[str] = "ja",
         min_length_ms: int = 2000,
         max_length_ms: int = 12000,
         min_interval_ms: int = 400,
@@ -37,7 +68,7 @@ class WhisperXSlicer(BaseSlicer):
         self.model_size = model_size
         self.device = device
         self.compute_type = compute_type
-        self.language = language
+        self.language: Optional[str] = _normalize_whisper_language(language)
         self.min_length_ms = min_length_ms
         self.max_length_ms = max_length_ms
         self.min_interval_ms = min_interval_ms
@@ -48,11 +79,13 @@ class WhisperXSlicer(BaseSlicer):
     @classmethod
     def from_config(cls, config: Dict[str, Any]) -> "WhisperXSlicer":
         """Instantiate WhisperXSlicer from configuration dictionary."""
+        raw_lang = config.get("language", "ja")
+        language = None if raw_lang is None else str(raw_lang)
         return cls(
             model_size=str(config.get("whisper_model_size", config.get("model_size", "base"))),
             device=str(config.get("device", "cuda")),
             compute_type=str(config.get("compute_type", "float16")),
-            language=str(config.get("language", "ja")),
+            language=language,
             min_length_ms=int(config.get("min_length_ms", 2000)),
             max_length_ms=int(config.get("max_length_ms", 12000)),
             min_interval_ms=int(config.get("min_interval_ms", 400)),
@@ -215,13 +248,35 @@ class WhisperXSlicer(BaseSlicer):
 
         return all_words
 
+    @staticmethod
+    def _is_sentence_end_token(token: str) -> bool:
+        """Return True if a word token ends an utterance without splitting decimals or abbreviations."""
+        if not token:
+            return False
+        if any(p in token for p in _SENTENCE_END_CHARS):
+            return True
+
+        stripped = token.strip()
+        if not stripped:
+            return False
+
+        core = stripped.strip(_SURROUNDING_QUOTES_BRACKETS)
+        if not core.endswith("."):
+            return False
+
+        lowered = core.lower()
+        if _DECIMAL_TOKEN_RE.match(lowered):
+            return False
+        if lowered in _NON_TERMINAL_ABBREVS:
+            return False
+        if len(core) == 2 and core[0].isalpha():
+            return False
+        return True
+
     def _group_words_into_sentences(self, all_words: List[Any]) -> List[Tuple[float, float]]:
-        """Group word timestamps into semantic clauses using Japanese/Latin punctuation rules."""
+        """Group word timestamps into semantic clauses using CJK/Latin punctuation rules."""
         if not all_words:
             return []
-
-        sentence_end_punct = set(["。", "！", "？", "!", "?", "…", "\n"])
-        clause_punct = set(["、", ",", ";"])
 
         sentences: List[Tuple[float, float]] = []
         cur_sentence_words = []
@@ -235,10 +290,11 @@ class WhisperXSlicer(BaseSlicer):
 
         for i, w in enumerate(all_words):
             cur_sentence_words.append(w)
-            w_text = w.word.strip()
+            w_raw = str(getattr(w, "word", "") or "")
+            w_text = w_raw.strip()
 
-            is_end_punct = any(p in w_text for p in sentence_end_punct)
-            is_clause_punct = any(p in w_text for p in clause_punct)
+            is_end_punct = self._is_sentence_end_token(w_raw)
+            is_clause_punct = any(p in w_text for p in _CLAUSE_PUNCT_CHARS)
 
             has_next = (i + 1) < len(all_words)
             gap_to_next = (all_words[i + 1].start - w.end) if has_next else 999.0
