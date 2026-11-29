@@ -5,10 +5,15 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
+
+import numpy as np
 
 from modules.enrichment.packager import export_enriched_dataset, select_reference_prompts
 from modules.evaluation.enrichment.metrics import compute_enrichment_metrics
 from modules.evaluation.enrichment.report import generate_enrichment_report
+from modules.evaluation.enrichment.visualize import plot_prosody_acoustic_space_png
+from modules.slicers.hybrid_slicer import HybridSlicer
 from modules.slicers.whisper_slicer import WhisperXSlicer
 
 
@@ -351,6 +356,184 @@ class TestPackagerAuditAndSlicerGeneric(unittest.TestCase):
             "etc.,",
         ):
             self.assertFalse(WhisperXSlicer._is_sentence_end_token(tok), msg=f"Expected False for {tok!r}")
+
+    def test_whisper_and_hybrid_slicers_resolve_auto_and_none_language_to_none(self):
+        for raw_lang in (None, "", "   ", "auto", "AUTO", "unknown", "und", "generic"):
+            slicer = WhisperXSlicer(language=raw_lang)
+            self.assertIsNone(slicer.language, msg=f"Expected None for direct init {raw_lang!r}")
+            from_cfg = WhisperXSlicer.from_config({"language": raw_lang})
+            self.assertIsNone(from_cfg.language, msg=f"Expected None for from_config {raw_lang!r}")
+            hybrid = HybridSlicer.from_config({"language": raw_lang})
+            self.assertIsNone(hybrid.language, msg=f"Expected None for HybridSlicer {raw_lang!r}")
+
+        self.assertEqual(WhisperXSlicer().language, "ja")
+        self.assertEqual(WhisperXSlicer.from_config({}).language, "ja")
+        self.assertEqual(WhisperXSlicer.from_config({"language": "en-US"}).language, "en")
+        self.assertEqual(WhisperXSlicer(language="VI").language, "vi")
+
+        class _FakeWhisperModel:
+            def __init__(self):
+                self.calls = []
+
+            def transcribe(self, audio, **kwargs):
+                self.calls.append(kwargs)
+                seg = SimpleNamespace(
+                    start=0.0,
+                    end=1.0,
+                    text="Hello.",
+                    words=[SimpleNamespace(start=0.0, end=1.0, word="Hello.")],
+                )
+                return [seg], SimpleNamespace(language="en")
+
+        fake_model = _FakeWhisperModel()
+        auto_slicer = WhisperXSlicer.from_config({"language": "auto"})
+        auto_slicer._model = fake_model
+        auto_slicer._extract_words(np.zeros(16000, dtype=np.float32), 16000)
+        self.assertEqual(len(fake_model.calls), 1)
+        self.assertIsNone(fake_model.calls[0]["language"])
+
+    def test_prosody_acoustic_space_plot_honors_cfg_thresholds_and_default_label(self):
+        records = [
+            {
+                "id": 0,
+                "filename": "en_00000.wav",
+                "duration_sec": 4.0,
+                "status": "CLEAN",
+                "clipping_rate": 0.0,
+                "raw_rms_db": -25.0,
+                "asr_diagnostics": {
+                    "canonical_text": "First utterance.",
+                    "avg_logprob": -0.30,
+                    "no_speech_prob": 0.02,
+                    "compression_ratio": 1.2,
+                    "effective_cps": 12.0,
+                    "hallucination_flags": [],
+                },
+                "prosody": {
+                    "f0_median_hz": 180.0,
+                    "voiced_fraction": 0.25,  # >= 0.15 default, < 0.40 custom
+                },
+                "qc": {"tier": "GOLD", "usable_for_training": True, "usable_for_reference": True},
+            },
+            {
+                "id": 1,
+                "filename": "en_00001.wav",
+                "duration_sec": 5.0,
+                "status": "CLEAN",
+                "clipping_rate": 0.0,
+                "raw_rms_db": -16.0,
+                "asr_diagnostics": {
+                    "canonical_text": "Second English utterance for rate check.",
+                    "avg_logprob": -0.70,
+                    "no_speech_prob": 0.03,
+                    "compression_ratio": 1.4,
+                    "effective_cps": 22.0,
+                    "hallucination_flags": [],
+                },
+                "prosody": {
+                    "f0_median_hz": 240.0,
+                    "voiced_fraction": 0.70,
+                },
+                "qc": {"tier": "SILVER", "usable_for_training": True, "usable_for_reference": False},
+            },
+        ]
+        en_cfg = {
+            "asr": {"language": "en"},
+            "emotion_rules": {"default_label": "NeutralCustom"},
+            "enrichment": {
+                "prosody": {"min_voiced_fraction_for_pitch_bins": 0.40},
+                "classifier": {"whisper_rms_db": -35.0, "loud_rms_db": -16.5},
+                "qc_gates": {
+                    "silver": {"min_avg_logprob": -1.2, "max_compression_ratio": 2.6},
+                    "gold": {"min_avg_logprob": -0.5, "max_compression_ratio": 1.9},
+                },
+            },
+        }
+
+        import matplotlib.pyplot as plt
+
+        captured_figs = []
+        orig_subplots = plt.subplots
+
+        def _capture_subplots(*args, **kwargs):
+            fig, axes = orig_subplots(*args, **kwargs)
+            captured_figs.append(fig)
+            return fig, axes
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "audit"
+            with mock.patch("matplotlib.pyplot.subplots", side_effect=_capture_subplots):
+                paths = generate_enrichment_report(records, out_dir, cfg=en_cfg)
+            self.assertTrue(paths["prosody_acoustic_space_png"].is_file())
+
+            # generate_enrichment_report creates 3 figures; prosody_acoustic_space is the 2nd (2x2 axes)
+            prosody_figs = [f for f in captured_figs if len(f.axes) == 4]
+            self.assertEqual(len(prosody_figs), 1)
+            ax1, ax2, ax3, ax4 = prosody_figs[0].axes
+
+            ax1_labels = [lbl.get_text() for lbl in ax1.get_xticklabels()]
+            self.assertEqual(ax1_labels, ["NeutralCustom"])
+            # Only rec1 (vf=0.70 >= 0.40) should contribute to F0 boxplot (median=240.0)
+            self.assertAlmostEqual(float(ax1.lines[4].get_ydata()[0]), 240.0, places=2)
+
+            ax2_legend = [t.get_text() for t in ax2.get_legend().get_texts()]
+            self.assertIn("Quiet Ref (-35 dB)", ax2_legend)
+            self.assertIn("Loud Ref (-16.5 dB)", ax2_legend)
+            ax2_xvals = [float(line.get_xdata()[0]) for line in ax2.get_lines() if len(line.get_xdata()) == 2]
+            self.assertIn(-35.0, ax2_xvals)
+            self.assertIn(-16.5, ax2_xvals)
+
+            ax3_legend = [t.get_text() for t in ax3.get_legend().get_texts()]
+            self.assertIn("Min Silver Gate (3 cps)", ax3_legend)
+            self.assertIn("Max Silver Gate (32 cps)", ax3_legend)
+            self.assertIn("Valid Rate Band [3, 32]", ax3_legend)
+            self.assertNotIn("Valid Rate Band [1.2, 18.0]", ax3_legend)
+            ax3_xvals = [float(line.get_xdata()[0]) for line in ax3.get_lines() if len(line.get_xdata()) == 2]
+            self.assertIn(3.0, ax3_xvals)
+            self.assertIn(32.0, ax3_xvals)
+
+            ax4_legend = [t.get_text() for t in ax4.get_legend().get_texts()]
+            self.assertIn("Silver Min Logprob (-1.2)", ax4_legend)
+            self.assertIn("Silver Max Compression (2.6)", ax4_legend)
+            self.assertIn("Gold Min Logprob (-0.5)", ax4_legend)
+            self.assertIn("Gold Max Compression (1.9)", ax4_legend)
+
+        # Fallback when cfg is None preserves Japanese defaults [1.2, 18] and Neutral/Dialogue
+        captured_figs.clear()
+        with tempfile.TemporaryDirectory() as tmp_default:
+            out_png = Path(tmp_default) / "default_prosody.png"
+            with mock.patch("matplotlib.pyplot.subplots", side_effect=_capture_subplots):
+                plot_prosody_acoustic_space_png(records, out_png)
+            self.assertTrue(out_png.is_file())
+            ax1_d, ax2_d, ax3_d, _ = captured_figs[0].axes
+            self.assertEqual([lbl.get_text() for lbl in ax1_d.get_xticklabels()], ["Neutral/Dialogue"])
+            ax2_d_legend = [t.get_text() for t in ax2_d.get_legend().get_texts()]
+            self.assertIn("Quiet Ref (-32 dB)", ax2_d_legend)
+            self.assertIn("Loud Ref (-14 dB)", ax2_d_legend)
+            ax3_d_legend = [t.get_text() for t in ax3_d.get_legend().get_texts()]
+            self.assertIn("Valid Rate Band [1.2, 18]", ax3_d_legend)
+
+        # Auto/default config with Vietnamese records resolves Vietnamese rate band [2.5, 30]
+        captured_figs.clear()
+        vi_records = [
+            {
+                "id": 0,
+                "asr_diagnostics": {
+                    "language": "vi",
+                    "effective_cps": 24.0,
+                    "avg_logprob": -0.2,
+                    "compression_ratio": 1.1,
+                },
+                "qc": {"tier": "GOLD"},
+            }
+        ]
+        default_cfg_with_ja = {"asr": {"language": "ja"}}
+        with tempfile.TemporaryDirectory() as tmp_vi:
+            out_vi = Path(tmp_vi) / "vi_prosody.png"
+            with mock.patch("matplotlib.pyplot.subplots", side_effect=_capture_subplots):
+                plot_prosody_acoustic_space_png(vi_records, out_vi, cfg=default_cfg_with_ja)
+            ax3_vi_legend = [t.get_text() for t in captured_figs[0].axes[2].get_legend().get_texts()]
+            self.assertIn("Valid Rate Band [2.5, 30]", ax3_vi_legend)
 
 
 if __name__ == "__main__":

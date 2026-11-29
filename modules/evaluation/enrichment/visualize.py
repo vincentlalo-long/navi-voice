@@ -4,7 +4,89 @@ import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from modules.enrichment.lang_profiles import get_language_profile, normalize_language_code
+from modules.enrichment.packager import _resolve_default_label
+from modules.enrichment.quality_control import (
+    DEFAULT_ASR_GATE_CFG,
+    DEFAULT_GOLD_QC_CFG,
+    DEFAULT_SILVER_QC_CFG,
+    _extract_section_cfg,
+)
 from modules.enrichment.schema import resolve_effective_emotion
+from modules.tagging.classifier import DEFAULT_CLASSIFIER_CFG, _resolve_classifier_cfg
+
+from .metrics import _extract_min_voiced_fraction
+
+_AUTO_LANGUAGE_TOKENS = frozenset({"", "auto", "unknown", "und", "generic"})
+
+
+def _dominant_record_language(
+    records: List[Dict[str, Any]],
+    *,
+    include_detected: bool,
+) -> Optional[str]:
+    """Return the most frequent concrete language across records, or None."""
+    lang_counts: Dict[str, int] = {}
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        asr_diag = rec.get("asr_diagnostics") if isinstance(rec.get("asr_diagnostics"), dict) else {}
+        prov = rec.get("provenance") if isinstance(rec.get("provenance"), dict) else {}
+        candidates = (
+            (asr_diag.get("language"), prov.get("asr_language"), asr_diag.get("detected_language"))
+            if include_detected
+            else (asr_diag.get("language"), prov.get("asr_language"))
+        )
+        for candidate in candidates:
+            if isinstance(candidate, str) and candidate.strip():
+                if candidate.strip().lower() in _AUTO_LANGUAGE_TOKENS:
+                    continue
+                norm = normalize_language_code(candidate)
+                if norm != "generic":
+                    lang_counts[norm] = lang_counts.get(norm, 0) + 1
+                    break
+    if not lang_counts:
+        return None
+    return sorted(lang_counts.items(), key=lambda item: (-item[1], item[0]))[0][0]
+
+
+def _resolve_plot_language(
+    records: List[Dict[str, Any]],
+    cfg: Optional[Dict[str, Any]],
+) -> str:
+    """Resolve effective language matching QC priority: record ASR lang -> cfg -> detected -> ja."""
+    record_lang = _dominant_record_language(records, include_detected=False)
+    if record_lang is not None:
+        return record_lang
+
+    has_auto_cfg_lang = False
+    if isinstance(cfg, dict) and isinstance(cfg.get("asr"), dict):
+        raw_cfg_lang = cfg["asr"].get("language")
+        if isinstance(raw_cfg_lang, str) and raw_cfg_lang.strip():
+            if raw_cfg_lang.strip().lower() in _AUTO_LANGUAGE_TOKENS:
+                has_auto_cfg_lang = True
+            else:
+                return normalize_language_code(raw_cfg_lang)
+
+    detected_lang = _dominant_record_language(records, include_detected=True)
+    if detected_lang is not None:
+        return detected_lang
+
+    return "generic" if has_auto_cfg_lang else "ja"
+
+
+def _extract_classifier_thresholds(cfg: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Resolve classifier threshold overrides from cfg['enrichment']['classifier'] or defaults."""
+    raw: Optional[Dict[str, Any]] = None
+    if isinstance(cfg, dict):
+        enrichment = cfg.get("enrichment")
+        if isinstance(enrichment, dict) and isinstance(enrichment.get("classifier"), dict):
+            raw = enrichment["classifier"]
+        elif isinstance(cfg.get("classifier"), dict):
+            raw = cfg["classifier"]
+        elif "whisper_rms_db" in cfg or "loud_rms_db" in cfg:
+            raw = cfg
+    return _resolve_classifier_cfg(raw)
 
 
 def _get_pyplot():
@@ -138,9 +220,59 @@ def plot_qc_waterfall_png(
 def plot_prosody_acoustic_space_png(
     records: List[Dict[str, Any]],
     output_png_path: Path,
+    cfg: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Render a 4-panel acoustic, prosody, speaking-rate, and ASR-gate diagnostic figure."""
     plt = _get_pyplot()
+
+    default_label = _resolve_default_label(cfg)
+    min_voiced_fraction = _extract_min_voiced_fraction(cfg)
+    cls_cfg = _extract_classifier_thresholds(cfg)
+    whisper_rms_db = float(cls_cfg.get("whisper_rms_db", DEFAULT_CLASSIFIER_CFG["whisper_rms_db"]))
+    loud_rms_db = float(cls_cfg.get("loud_rms_db", DEFAULT_CLASSIFIER_CFG["loud_rms_db"]))
+
+    resolved_lang = _resolve_plot_language(records, cfg)
+    profile = get_language_profile(resolved_lang)
+    asr_gate_cfg = _extract_section_cfg(
+        cfg,
+        "asr",
+        DEFAULT_ASR_GATE_CFG,
+        language_defaults=profile.asr_rate_defaults,
+    )
+    silver_cfg = _extract_section_cfg(
+        cfg,
+        "silver",
+        DEFAULT_SILVER_QC_CFG,
+        language_defaults=profile.silver_rate_defaults,
+    )
+    gold_cfg = _extract_section_cfg(
+        cfg,
+        "gold",
+        DEFAULT_GOLD_QC_CFG,
+        language_defaults=profile.gold_rate_defaults,
+    )
+
+    min_cps = _safe_float(asr_gate_cfg.get("min_effective_cps"))
+    if min_cps is None:
+        min_cps = float(DEFAULT_ASR_GATE_CFG["min_effective_cps"])
+    max_cps = _safe_float(asr_gate_cfg.get("max_effective_cps"))
+    if max_cps is None:
+        max_cps = float(DEFAULT_ASR_GATE_CFG["max_effective_cps"])
+    if max_cps < min_cps:
+        max_cps = min_cps
+
+    silver_min_logprob = _safe_float(silver_cfg.get("min_avg_logprob"))
+    if silver_min_logprob is None:
+        silver_min_logprob = float(DEFAULT_SILVER_QC_CFG["min_avg_logprob"])
+    silver_max_comp = _safe_float(silver_cfg.get("max_compression_ratio"))
+    if silver_max_comp is None:
+        silver_max_comp = float(DEFAULT_SILVER_QC_CFG["max_compression_ratio"])
+    gold_min_logprob = _safe_float(gold_cfg.get("min_avg_logprob"))
+    if gold_min_logprob is None:
+        gold_min_logprob = float(DEFAULT_GOLD_QC_CFG["min_avg_logprob"])
+    gold_max_comp = _safe_float(gold_cfg.get("max_compression_ratio"))
+    if gold_max_comp is None:
+        gold_max_comp = float(DEFAULT_GOLD_QC_CFG["max_compression_ratio"])
 
     fig, axes = plt.subplots(2, 2, figsize=(14, 10))
     fig.suptitle(
@@ -161,7 +293,7 @@ def plot_prosody_acoustic_space_png(
         asr_points_by_tier: Dict[str, Tuple[List[float], List[float]]] = {}
 
         for rec in records:
-            eff_cat, delivery_mode, _ = resolve_effective_emotion(rec)
+            eff_cat, delivery_mode, _ = resolve_effective_emotion(rec, default_label=default_label)
             prosody = rec.get("prosody") if isinstance(rec.get("prosody"), dict) else {}
             asr_diag = (
                 rec.get("asr_diagnostics")
@@ -177,7 +309,7 @@ def plot_prosody_acoustic_space_png(
             if raw_rms is None:
                 raw_rms = _safe_float(rec.get("rms_db"))
 
-            if vf is not None and vf >= 0.15 and f0 is not None and f0 > 0.0:
+            if vf is not None and vf >= min_voiced_fraction and f0 is not None and f0 > 0.0:
                 f0_by_cat.setdefault(eff_cat, []).append(f0)
                 if raw_rms is not None:
                     xs, ys = voiced_points_by_delivery.setdefault(delivery_mode, ([], []))
@@ -209,7 +341,7 @@ def plot_prosody_acoustic_space_png(
             ax1.tick_params(axis="x", labelrotation=20, labelsize=8.5)
             ax1.grid(axis="y", linestyle=":", alpha=0.5)
         else:
-            _render_empty_placeholder(ax1, "No voiced F0 data (voiced_fraction >= 0.15)")
+            _render_empty_placeholder(ax1, f"No voiced F0 data (voiced_fraction >= {min_voiced_fraction:.2f})")
 
         # Panel 2: F0 vs raw_rms_db colored by delivery_mode
         ax2.set_title("2. F0 Median (Hz) vs Pre-Norm Level (raw_rms_db)", fontsize=11, fontweight="bold")
@@ -232,22 +364,55 @@ def plot_prosody_acoustic_space_png(
                     edgecolors="white",
                     linewidths=0.4,
                 )
-            ax2.axvline(-32.0, color="#8b5cf6", linestyle="--", linewidth=1.1, alpha=0.7, label="Quiet Ref (-32 dB)")
-            ax2.axvline(-14.0, color="#ef4444", linestyle="--", linewidth=1.1, alpha=0.7, label="Loud Ref (-14 dB)")
+            ax2.axvline(
+                whisper_rms_db,
+                color="#8b5cf6",
+                linestyle="--",
+                linewidth=1.1,
+                alpha=0.7,
+                label=f"Quiet Ref ({whisper_rms_db:g} dB)",
+            )
+            ax2.axvline(
+                loud_rms_db,
+                color="#ef4444",
+                linestyle="--",
+                linewidth=1.1,
+                alpha=0.7,
+                label=f"Loud Ref ({loud_rms_db:g} dB)",
+            )
             ax2.grid(True, linestyle=":", alpha=0.5)
             ax2.legend(loc="best", fontsize=8, framealpha=0.9)
         else:
             _render_empty_placeholder(ax2, "No voiced F0 vs RMS pairs available")
 
-        # Panel 3: effective_cps histogram with [1.2, 18.0] gate lines
+        # Panel 3: effective_cps histogram with language/config-aware gate lines
         ax3.set_title("3. Effective Speaking Rate (effective_cps) vs QC Gates", fontsize=11, fontweight="bold")
         ax3.set_xlabel("Effective Characters / Sec (speech duration)")
         ax3.set_ylabel("Utterance Count")
-        ax3.axvline(1.2, color="#dc2626", linestyle="--", linewidth=1.5, label="Min Silver Gate (1.2 cps)")
-        ax3.axvline(18.0, color="#dc2626", linestyle="--", linewidth=1.5, label="Max Silver Gate (18.0 cps)")
-        ax3.axvspan(1.2, 18.0, color="#dcfce7", alpha=0.45, label="Valid Rate Band [1.2, 18.0]")
+        ax3.axvline(
+            min_cps,
+            color="#dc2626",
+            linestyle="--",
+            linewidth=1.5,
+            label=f"Min Silver Gate ({min_cps:g} cps)",
+        )
+        ax3.axvline(
+            max_cps,
+            color="#dc2626",
+            linestyle="--",
+            linewidth=1.5,
+            label=f"Max Silver Gate ({max_cps:g} cps)",
+        )
+        ax3.axvspan(
+            min_cps,
+            max_cps,
+            color="#dcfce7",
+            alpha=0.45,
+            label=f"Valid Rate Band [{min_cps:g}, {max_cps:g}]",
+        )
+        default_cps_upper = max(20.0, max_cps * 1.15)
         if cps_values:
-            upper_bound = max(20.0, max(cps_values) * 1.1)
+            upper_bound = max(default_cps_upper, max(cps_values) * 1.1)
             ax3.hist(
                 cps_values,
                 bins=24,
@@ -259,7 +424,7 @@ def plot_prosody_acoustic_space_png(
             ax3.grid(axis="y", linestyle=":", alpha=0.5)
             ax3.legend(loc="upper right", fontsize=8, framealpha=0.9)
         else:
-            ax3.set_xlim(0.0, 20.0)
+            ax3.set_xlim(0.0, default_cps_upper)
             ax3.legend(loc="upper right", fontsize=8, framealpha=0.9)
             _render_empty_placeholder(ax3, "No ASR speaking rate data")
 
@@ -267,10 +432,36 @@ def plot_prosody_acoustic_space_png(
         ax4.set_title("4. ASR Confidence (avg_logprob) vs Compression Ratio", fontsize=11, fontweight="bold")
         ax4.set_xlabel("avg_logprob (higher is better)")
         ax4.set_ylabel("compression_ratio (lower is less repetitive)")
-        ax4.axvline(-1.0, color="#ef4444", linestyle="--", linewidth=1.3, label="Silver Min Logprob (-1.0)")
-        ax4.axhline(2.4, color="#ef4444", linestyle=":", linewidth=1.3, label="Silver Max Compression (2.4)")
-        ax4.axvline(-0.6, color="#16a34a", linestyle="--", linewidth=1.0, alpha=0.7, label="Gold Min Logprob (-0.6)")
-        ax4.axhline(2.0, color="#16a34a", linestyle=":", linewidth=1.0, alpha=0.7, label="Gold Max Compression (2.0)")
+        ax4.axvline(
+            silver_min_logprob,
+            color="#ef4444",
+            linestyle="--",
+            linewidth=1.3,
+            label=f"Silver Min Logprob ({silver_min_logprob:g})",
+        )
+        ax4.axhline(
+            silver_max_comp,
+            color="#ef4444",
+            linestyle=":",
+            linewidth=1.3,
+            label=f"Silver Max Compression ({silver_max_comp:g})",
+        )
+        ax4.axvline(
+            gold_min_logprob,
+            color="#16a34a",
+            linestyle="--",
+            linewidth=1.0,
+            alpha=0.7,
+            label=f"Gold Min Logprob ({gold_min_logprob:g})",
+        )
+        ax4.axhline(
+            gold_max_comp,
+            color="#16a34a",
+            linestyle=":",
+            linewidth=1.0,
+            alpha=0.7,
+            label=f"Gold Max Compression ({gold_max_comp:g})",
+        )
 
         tier_styles = {
             "GOLD": ("#16a34a", "o"),

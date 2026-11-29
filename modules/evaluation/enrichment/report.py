@@ -259,7 +259,7 @@ def generate_enrichment_report(
     category_png = out_dir / "category_distribution.png"
 
     plot_qc_waterfall_png(metrics, waterfall_png)
-    plot_prosody_acoustic_space_png(records, prosody_png)
+    plot_prosody_acoustic_space_png(records, prosody_png, cfg=cfg)
     plot_category_distribution_png(metrics, category_png)
 
     summary_json = out_dir / "enrichment_summary.json"

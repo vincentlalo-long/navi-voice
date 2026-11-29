@@ -568,6 +568,96 @@ class TestMultilingualPipelineE2E(unittest.TestCase):
                 miner.main()
             self.assertEqual(calls, [])
 
+    def test_whisper_slicer_in_auto_language_mode_passes_none_unless_audio_language_explicit(self):
+        from types import SimpleNamespace
+        from modules.slicers import get_slicer as real_get_slicer
+
+        def _make_fake_model(recorded_langs):
+            class _FakeModel:
+                def transcribe(self, audio, **kwargs):
+                    recorded_langs.append(kwargs.get("language"))
+                    seg = SimpleNamespace(
+                        start=0.0,
+                        end=2.5,
+                        text="Hello world.",
+                        words=[
+                            SimpleNamespace(start=0.0, end=1.2, word="Hello"),
+                            SimpleNamespace(start=1.3, end=2.5, word=" world."),
+                        ],
+                    )
+                    return [seg], SimpleNamespace(language="en")
+
+            return _FakeModel()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw_dir = root / "raw"
+            raw_dir.mkdir(parents=True)
+            _write_voiced_wav(raw_dir / "ep1.wav", duration_sec=3.0, sr=16000)
+
+            base_cfg = json.loads(Path("configs/default_config.json").read_text(encoding="utf-8"))
+            base_cfg["paths"]["raw_dir"] = str(raw_dir)
+            base_cfg["paths"]["output_dir"] = str(root / "processed")
+            base_cfg["audio"]["sample_rate"] = 16000
+
+            # Case 1: asr.language="auto" and no audio.language -> WhisperXSlicer gets language=None
+            cfg_auto = json.loads(json.dumps(base_cfg))
+            cfg_auto["asr"]["language"] = "auto"
+            cfg_auto_path = root / "cfg_auto.json"
+            cfg_auto_path.write_text(json.dumps(cfg_auto), encoding="utf-8")
+
+            recorded_slicers = []
+            recorded_transcribe_langs = []
+
+            def _spy_get_slicer(method, slicer_cfg):
+                slicer = real_get_slicer(method, slicer_cfg)
+                slicer._model = _make_fake_model(recorded_transcribe_langs)
+                recorded_slicers.append((dict(slicer_cfg), slicer))
+                return slicer
+
+            argv_auto = [
+                "voice_dataset_miner.py",
+                "--config", str(cfg_auto_path),
+                "--slicer", "whisper",
+                "--skip-transcribe",
+                "--device", "cpu",
+            ]
+            with mock.patch.object(sys, "argv", argv_auto), mock.patch(
+                "modules.slicers.get_slicer", side_effect=_spy_get_slicer
+            ), contextlib.redirect_stdout(io.StringIO()):
+                miner.main()
+
+            self.assertEqual(len(recorded_slicers), 1)
+            self.assertIsNone(recorded_slicers[0][0]["language"])
+            self.assertIsNone(recorded_slicers[0][1].language)
+            self.assertEqual(recorded_transcribe_langs, [None])
+
+            # Case 2: asr.language="auto" with explicit audio.language="ja" -> honors "ja"
+            cfg_audio_ja = json.loads(json.dumps(base_cfg))
+            cfg_audio_ja["asr"]["language"] = "auto"
+            cfg_audio_ja["audio"]["language"] = "ja"
+            cfg_audio_ja_path = root / "cfg_audio_ja.json"
+            cfg_audio_ja_path.write_text(json.dumps(cfg_audio_ja), encoding="utf-8")
+
+            recorded_slicers.clear()
+            recorded_transcribe_langs.clear()
+            argv_audio_ja = [
+                "voice_dataset_miner.py",
+                "--config", str(cfg_audio_ja_path),
+                "--slicer", "hybrid",
+                "--skip-transcribe",
+                "--device", "cpu",
+            ]
+            with mock.patch.object(sys, "argv", argv_audio_ja), mock.patch(
+                "modules.slicers.get_slicer", side_effect=_spy_get_slicer
+            ), contextlib.redirect_stdout(io.StringIO()):
+                miner.main()
+
+            self.assertEqual(len(recorded_slicers), 1)
+            self.assertEqual(recorded_slicers[0][0]["language"], "ja")
+            self.assertEqual(recorded_slicers[0][1].language, "ja")
+            self.assertEqual(recorded_transcribe_langs, ["ja"])
+
 
 if __name__ == "__main__":
     unittest.main()

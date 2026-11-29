@@ -489,11 +489,16 @@ def main():
         from modules.slicers import get_slicer
 
         slicer_cfg = audio_cfg.copy()
-        slicer_lang = (
-            audio_cfg.get("language", "ja")
-            if _is_auto_language(language)
-            else normalize_language_code(language)
-        )
+        if _is_auto_language(language):
+            explicit_audio_lang = audio_cfg.get("language")
+            slicer_lang: Optional[str] = (
+                None
+                if _is_auto_language(explicit_audio_lang)
+                else normalize_language_code(explicit_audio_lang)
+            )
+        else:
+            norm_lang = normalize_language_code(language)
+            slicer_lang = None if norm_lang == "generic" else norm_lang
         slicer_cfg.update({
             "device": device,
             "model_size": slicer_model_size,

@@ -8,6 +8,7 @@ import numpy as np
 import scipy.signal
 from .base import BaseSlicer, merge_short_segments, validate_intervals
 from .. import cuda_utils  # Ensure CUDA shared libraries are pre-loaded
+from ..enrichment.lang_profiles import normalize_language_code
 
 _SENTENCE_END_CHARS: Tuple[str, ...] = ("。", "！", "？", "!", "?", "…", "\n")
 _CLAUSE_PUNCT_CHARS: Tuple[str, ...] = ("、", ",", ";")
@@ -32,6 +33,14 @@ _DECIMAL_TOKEN_RE = re.compile(r"^\d+\.\d+$")
 _SURROUNDING_QUOTES_BRACKETS = "\"'”’」』）)]“‘「『（(["
 
 
+def _normalize_whisper_language(language: Optional[str]) -> Optional[str]:
+    """Resolve concrete language tag to an ISO base code, or None for auto-detection."""
+    if language is None:
+        return None
+    norm = normalize_language_code(str(language))
+    return None if norm == "generic" else norm
+
+
 class WhisperXSlicer(BaseSlicer):
     """
     Slices audio according to semantic sentence boundaries and punctuation marks
@@ -49,7 +58,7 @@ class WhisperXSlicer(BaseSlicer):
         model_size: str = "base",
         device: str = "cuda",
         compute_type: str = "float16",
-        language: str = "ja",
+        language: Optional[str] = "ja",
         min_length_ms: int = 2000,
         max_length_ms: int = 12000,
         min_interval_ms: int = 400,
@@ -59,7 +68,7 @@ class WhisperXSlicer(BaseSlicer):
         self.model_size = model_size
         self.device = device
         self.compute_type = compute_type
-        self.language = language
+        self.language: Optional[str] = _normalize_whisper_language(language)
         self.min_length_ms = min_length_ms
         self.max_length_ms = max_length_ms
         self.min_interval_ms = min_interval_ms
@@ -70,11 +79,13 @@ class WhisperXSlicer(BaseSlicer):
     @classmethod
     def from_config(cls, config: Dict[str, Any]) -> "WhisperXSlicer":
         """Instantiate WhisperXSlicer from configuration dictionary."""
+        raw_lang = config.get("language", "ja")
+        language = None if raw_lang is None else str(raw_lang)
         return cls(
             model_size=str(config.get("whisper_model_size", config.get("model_size", "base"))),
             device=str(config.get("device", "cuda")),
             compute_type=str(config.get("compute_type", "float16")),
-            language=str(config.get("language", "ja")),
+            language=language,
             min_length_ms=int(config.get("min_length_ms", 2000)),
             max_length_ms=int(config.get("max_length_ms", 12000)),
             min_interval_ms=int(config.get("min_interval_ms", 400)),

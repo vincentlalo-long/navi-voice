@@ -48,7 +48,7 @@ Set both `speaker.language` and `asr.language` in your profile (or pass `--langu
 | `ko` | `kor` | `hangul_syllable` | `ascii` | `1.2` – `14.0` | `16.0` | `1.8` – `12.0` | `1.2` – `14.0` |
 | `auto` / `generic` | `unknown`, `und`, unlisted ISO | `syllable_est` | `ascii` | `3.0` – `32.0` | `14.0` | `5.0` – `28.0` | `3.0` – `32.0` |
 
-> **Auto-detection (`"asr": {"language": "auto"}`)**: Faster-Whisper runs with `language=None`, records `detected_language` and `language_probability`, and selects the matching registered language profile per utterance (falling back to `generic` when unlisted). Note that `WhisperXSlicer` (`--slicer whisper` / `hybrid`) supports both CJK (`。！？`) and ASCII (`. ! ?`) sentence boundaries while protecting common abbreviations (`Mr.`, `Dr.`, `e.g.`, etc.) and decimals; if `asr.language` is `"auto"`, `WhisperXSlicer` falls back to `audio.language` or `"ja"`.
+> **Auto-detection (`"asr": {"language": "auto"}`)**: Faster-Whisper runs with `language=None`, records `detected_language` and `language_probability`, and selects the matching registered language profile per utterance (falling back to `generic` when unlisted). Note that `WhisperXSlicer` (`--slicer whisper` / `hybrid`) supports both CJK (`。！？`) and ASCII (`. ! ?`) sentence boundaries while protecting common abbreviations (`Mr.`, `Dr.`, `e.g.`, etc.) and decimals; if `asr.language` is `"auto"`, `WhisperXSlicer` honors `audio.language` when explicitly configured or passes `language=None` for automatic language detection.
 
 ---
 
