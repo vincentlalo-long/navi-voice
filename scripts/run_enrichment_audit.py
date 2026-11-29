@@ -163,7 +163,7 @@ def main() -> None:
         "curation_file": curation_file_str,
         "curation_updated_count": curation_updated,
     }
-    report_paths = generate_enrichment_report(records, output_dir, run_meta=run_meta)
+    report_paths = generate_enrichment_report(records, output_dir, run_meta=run_meta, cfg=config)
 
     summary = json.loads(report_paths["enrichment_summary_json"].read_text(encoding="utf-8"))
     wf = summary["waterfall"]

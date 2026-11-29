@@ -36,15 +36,17 @@ from modules.audio import (
 )
 from modules.enrichment import (
     HardenedWhisperTranscriber,
-    canonicalize_japanese_text,
+    canonicalize_text,
     compute_file_sha256,
     compute_speaking_rates,
     evaluate_asr_gates,
+    evaluate_corpus_rate_outliers,
     evaluate_slice_qc,
     export_enriched_dataset,
     finalize_record_v2,
     merge_cached_record,
     mirror_custom_export_paths,
+    normalize_language_code,
     resolve_effective_emotion,
 )
 from modules.tagging import (
@@ -140,20 +142,83 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
     tmp_path.replace(path)
 
 
-def _empty_asr_diagnostics(duration_sec: float) -> Dict[str, Any]:
+_AUTO_LANGUAGE_TOKENS = frozenset({"", "auto", "unknown", "und", "generic"})
+
+
+def _is_auto_language(language: Optional[str]) -> bool:
+    """Return True when language selects auto-detection rather than a concrete ISO code."""
+    if language is None:
+        return True
+    return str(language).strip().lower() in _AUTO_LANGUAGE_TOKENS
+
+
+def _resolve_expected_asr_language(
+    asr_language: Optional[str],
+    old_record: Optional[Dict[str, Any]],
+    retag_only: bool,
+    explicit_language: Optional[str],
+) -> Optional[str]:
+    """Resolve expected ASR language for cache validation.
+
+    In --retag-only without an explicit --language override, preserve cached
+    provenance.asr_language when present; otherwise use normalized config asr.language
+    (or None when configured for auto-detection).
+    """
+    if retag_only and not explicit_language and isinstance(old_record, dict):
+        old_prov = old_record.get("provenance")
+        if isinstance(old_prov, dict):
+            cached_lang = old_prov.get("asr_language")
+            if isinstance(cached_lang, str) and cached_lang.strip():
+                return normalize_language_code(cached_lang)
+
+    if _is_auto_language(asr_language):
+        return None
+    return normalize_language_code(asr_language)
+
+
+def _resolve_record_language(
+    rec: Dict[str, Any],
+    fallback_language: Optional[str],
+) -> str:
+    """Resolve effective normalized language for text normalization and QC."""
+    asr_diag = rec.get("asr_diagnostics") if isinstance(rec.get("asr_diagnostics"), dict) else {}
+    prov = rec.get("provenance") if isinstance(rec.get("provenance"), dict) else {}
+
+    for candidate in (
+        asr_diag.get("language"),
+        prov.get("asr_language"),
+        fallback_language,
+        asr_diag.get("detected_language"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            if candidate.strip().lower() in ("auto", "unknown", "und"):
+                continue
+            norm = normalize_language_code(candidate)
+            if norm != "generic":
+                return norm
+    return "generic"
+
+
+def _empty_asr_diagnostics(duration_sec: float, language: str = "ja") -> Dict[str, Any]:
     """Create a canonical empty-ASR diagnostics block for uncached slices."""
-    rates = compute_speaking_rates("", float(duration_sec))
+    rates = compute_speaking_rates("", float(duration_sec), language=language)
     return {
         "raw_text": "",
         "canonical_text": "",
+        "language": str(rates["language"]),
+        "detected_language": None,
+        "language_probability": None,
         "avg_logprob": -99.0,
         "no_speech_prob": 1.0,
         "compression_ratio": 0.0,
         "mean_word_prob": 0.0,
         "speech_duration_sec": round(float(rates["speech_duration_sec"]), 4),
+        "speech_unit_type": str(rates["speech_unit_type"]),
         "clean_char_count": int(rates["clean_char_count"]),
+        "estimated_unit_count": float(rates["estimated_unit_count"]),
         "estimated_mora_count": float(rates["estimated_mora_count"]),
         "effective_cps": round(float(rates["effective_cps"]), 4),
+        "effective_unit_rate": round(float(rates["effective_unit_rate"]), 4),
         "effective_mora_rate": round(float(rates["effective_mora_rate"]), 4),
         "hallucination_flags": [],
     }
@@ -184,6 +249,8 @@ def _prepare_slice_record(
     f0_min_hz: float,
     f0_max_hz: float,
     audio_sha256: Optional[str] = None,
+    asr_language: Optional[str] = "ja",
+    explicit_language: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], bool]:
     """Hash slice WAV, merge safe cache fields, attach speaker, and extract prosody."""
     resolved_sha256 = audio_sha256 or compute_file_sha256(slice_path)
@@ -194,11 +261,19 @@ def _prepare_slice_record(
         if isinstance(old_prov, dict) and old_prov.get("asr_model"):
             expected_asr_model = str(old_prov["asr_model"])
 
+    expected_asr_language = _resolve_expected_asr_language(
+        asr_language,
+        old_record,
+        retag_only,
+        explicit_language,
+    )
+
     record, can_reuse_asr = merge_cached_record(
         fresh_base,
         old_record,
         resolved_sha256,
         expected_asr_model=expected_asr_model,
+        expected_asr_language=expected_asr_language,
     )
     record["speaker"] = speaker_name
 
@@ -265,6 +340,12 @@ def main():
         help="Override ASR Whisper model size (e.g. large-v3, large-v3-turbo, medium)",
     )
     parser.add_argument(
+        "--language",
+        type=str,
+        default=None,
+        help="Override ASR language code (e.g. ja, en, vi, zh, ko, auto)",
+    )
+    parser.add_argument(
         "--slicer-model-size",
         type=str,
         default=None,
@@ -318,14 +399,29 @@ def main():
     sampling_rate = int(audio_cfg.get("sample_rate", 44100))
     target_peak_db = float(audio_cfg.get("target_peak_db", -1.0))
 
-    # Enrichment / Prosody parameters
-    enrichment_cfg = config.get("enrichment", {})
-    prosody_cfg = enrichment_cfg.get("prosody", {}) if isinstance(enrichment_cfg, dict) else {}
+    # Enrichment / Prosody / Classifier parameters
+    raw_enrichment_cfg = config.get("enrichment", {})
+    enrichment_cfg = raw_enrichment_cfg if isinstance(raw_enrichment_cfg, dict) else {}
+    raw_prosody_cfg = enrichment_cfg.get("prosody", {})
+    prosody_cfg = raw_prosody_cfg if isinstance(raw_prosody_cfg, dict) else {}
     f0_min_hz = float(prosody_cfg.get("f0_min_hz", 75.0))
     f0_max_hz = float(prosody_cfg.get("f0_max_hz", 550.0))
+    raw_min_vf = prosody_cfg.get("min_voiced_fraction_for_pitch_bins")
+    min_voiced_fraction = float(raw_min_vf) if raw_min_vf is not None else 0.15
+    raw_bin_edges = prosody_cfg.get("bin_edges")
+    if isinstance(raw_bin_edges, str):
+        raise ValueError("enrichment.prosody.bin_edges must be a list of numeric percentiles")
+    bin_edges = tuple(float(edge) for edge in raw_bin_edges) if raw_bin_edges is not None else (20.0, 80.0)
+    raw_bin_labels = prosody_cfg.get("bin_labels")
+    if isinstance(raw_bin_labels, str):
+        raise ValueError("enrichment.prosody.bin_labels must be a list of label strings")
+    bin_labels = tuple(str(lbl) for lbl in raw_bin_labels) if raw_bin_labels is not None else None
+    raw_classifier_cfg = enrichment_cfg.get("classifier")
+    classifier_cfg = raw_classifier_cfg if isinstance(raw_classifier_cfg, dict) else None
 
     # ASR parameters
-    asr_cfg = config.get("asr", {})
+    raw_asr_cfg = config.get("asr", {})
+    asr_cfg = raw_asr_cfg if isinstance(raw_asr_cfg, dict) else {}
     model_size = args.model_size or asr_cfg.get("model_size", "large-v3")
     device = args.device or asr_cfg.get("device", "cuda")
     needs_compute_device = (not args.skip_slicing) or (not args.skip_transcribe and not args.retag_only)
@@ -338,7 +434,15 @@ def main():
     elif args.retag_only:
         device = "cpu"
     compute_type = asr_cfg.get("compute_type", "float16")
-    language = asr_cfg.get("language", "ja")
+    explicit_language = (
+        args.language.strip()
+        if isinstance(args.language, str) and args.language.strip()
+        else None
+    )
+    language = explicit_language if explicit_language is not None else asr_cfg.get("language", "ja")
+    if explicit_language is not None:
+        config = dict(config)
+        config["asr"] = {**asr_cfg, "language": explicit_language}
     beam_size = int(asr_cfg.get("beam_size", 5))
 
     # Slicing and transcription can use different Whisper sizes: the slicer
@@ -385,16 +489,21 @@ def main():
         from modules.slicers import get_slicer
 
         slicer_cfg = audio_cfg.copy()
+        slicer_lang = (
+            audio_cfg.get("language", "ja")
+            if _is_auto_language(language)
+            else normalize_language_code(language)
+        )
         slicer_cfg.update({
             "device": device,
             "model_size": slicer_model_size,
             "compute_type": compute_type,
-            "language": language,
+            "language": slicer_lang,
         })
         slicer = get_slicer(slicer_method, slicer_cfg)
 
     # Semantic / Emotion Classifier
-    classifier = CategoryClassifier(config.get("emotion_rules", {}))
+    classifier = CategoryClassifier(config.get("emotion_rules", {}), classifier_cfg=classifier_cfg)
 
     slicer_desc = f"{slicer_method.upper()} ({slicer.__class__.__name__})" if slicer is not None else f"{slicer_method.upper()} (skipped)"
     print("=" * 70)
@@ -516,6 +625,8 @@ def main():
                     args.model_size,
                     f0_min_hz,
                     f0_max_hz,
+                    asr_language=language,
+                    explicit_language=explicit_language,
                 )
                 metadata_records.append(rec)
                 has_asr_flags.append(reused)
@@ -596,6 +707,8 @@ def main():
                 f0_min_hz,
                 f0_max_hz,
                 audio_sha256=audio_sha256,
+                asr_language=language,
+                explicit_language=explicit_language,
             )
             metadata_records.append(rec)
             has_asr_flags.append(reused)
@@ -628,7 +741,7 @@ def main():
         uncached_count = len(metadata_records) - reused_count
         print(
             f"[!] Warning: --retag-only left {uncached_count} of {len(metadata_records)} "
-            "slice(s) without reusable ASR cache (WAV changed or ASR model mismatch); "
+            "slice(s) without reusable ASR cache (WAV changed or ASR model/language mismatch); "
             "uncached slices will be marked empty ASR."
         )
 
@@ -655,7 +768,15 @@ def main():
                     float(rec.get("duration_sec", 0.0)),
                 )
                 rec["asr_diagnostics"] = asr_diag
-                rec.setdefault("provenance", {})["asr_model"] = model_size
+                prov = rec.setdefault("provenance", {})
+                prov["asr_model"] = model_size
+                transcribed_lang = asr_diag.get("language")
+                if not transcribed_lang:
+                    if not _is_auto_language(language):
+                        transcribed_lang = language
+                    else:
+                        transcribed_lang = asr_diag.get("detected_language") or language
+                prov["asr_language"] = normalize_language_code(transcribed_lang)
                 has_asr_flags[idx] = True
 
                 if step_num % checkpoint_every == 0:
@@ -671,17 +792,23 @@ def main():
     # --------------------------------------------------------------------------
     if metadata_records:
         print("\n>>> STEP 3: Evaluating ASR gates, speaker prosody bins, vocal tags, and QC tiers...")
+        rec_langs: List[str] = []
         for rec, has_asr in zip(metadata_records, has_asr_flags):
+            rec_lang = _resolve_record_language(rec, language)
+            rec_langs.append(rec_lang)
             if has_asr or args.retag_only:
                 asr_diag = rec.get("asr_diagnostics")
                 if not isinstance(asr_diag, dict):
-                    asr_diag = _empty_asr_diagnostics(float(rec.get("duration_sec", 0.0)))
+                    asr_diag = _empty_asr_diagnostics(
+                        float(rec.get("duration_sec", 0.0)),
+                        language=rec_lang,
+                    )
                     rec["asr_diagnostics"] = asr_diag
                 elif asr_diag.get("canonical_text") is None:
                     raw_text = str(asr_diag.get("raw_text") or "")
-                    canonical_text = canonicalize_japanese_text(raw_text)
+                    canonical_text = canonicalize_text(raw_text, language=rec_lang)
                     speech_dur = float(asr_diag.get("speech_duration_sec") or rec.get("duration_sec") or 0.2)
-                    rates = compute_speaking_rates(canonical_text, speech_dur)
+                    rates = compute_speaking_rates(canonical_text, speech_dur, language=rec_lang)
                     asr_diag["canonical_text"] = canonical_text
                     asr_diag.update(rates)
 
@@ -689,8 +816,19 @@ def main():
                     asr_diag,
                     float(rec.get("duration_sec", 0.0)),
                     cfg=config,
+                    language=rec_lang,
                 )
-                rec["qc"] = evaluate_slice_qc(rec, cfg=config)
+
+        evaluate_corpus_rate_outliers(metadata_records, cfg=config)
+
+        for rec, has_asr, rec_lang in zip(metadata_records, has_asr_flags, rec_langs):
+            if has_asr or args.retag_only:
+                rec["qc"] = evaluate_slice_qc(
+                    rec,
+                    cfg=config,
+                    language=rec_lang,
+                    default_label=classifier.default_label,
+                )
             else:
                 rec["qc"] = {
                     "tier": "PENDING_ASR",
@@ -699,9 +837,14 @@ def main():
                     "usable_for_reference": False,
                 }
 
-        assign_speaker_prosody_bins(metadata_records)
+        assign_speaker_prosody_bins(
+            metadata_records,
+            min_voiced_fraction=min_voiced_fraction,
+            bin_edges=bin_edges,
+            bin_labels=bin_labels,
+        )
 
-        for rec, has_asr in zip(metadata_records, has_asr_flags):
+        for rec, has_asr, rec_lang in zip(metadata_records, has_asr_flags, rec_langs):
             if has_asr or args.retag_only:
                 canonical_text = str(rec["asr_diagnostics"].get("canonical_text") or "")
                 rec["vocal_expression"] = classifier.classify_rich(
@@ -709,8 +852,13 @@ def main():
                     rec,
                     prosody=rec.get("prosody"),
                 )
-                rec["qc"] = evaluate_slice_qc(rec, cfg=config)
-            finalize_record_v2(rec)
+                rec["qc"] = evaluate_slice_qc(
+                    rec,
+                    cfg=config,
+                    language=rec_lang,
+                    default_label=classifier.default_label,
+                )
+            finalize_record_v2(rec, default_label=classifier.default_label)
 
     # --------------------------------------------------------------------------
     # STEP 5: EXPORT ENRICHED DATASET & REPORTS
@@ -739,7 +887,7 @@ def main():
             if qc.get("usable_for_reference") is True:
                 ref_count += 1
             if qc.get("usable_for_training") is True or args.skip_transcribe:
-                cat, _, _ = resolve_effective_emotion(item)
+                cat, _, _ = resolve_effective_emotion(item, default_label=classifier.default_label)
                 category_counts[cat] = category_counts.get(cat, 0) + 1
 
         print("\n" + "=" * 56)
