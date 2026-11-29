@@ -19,7 +19,11 @@ from .packager import (
     sanitize_list_field,
     select_reference_prompts,
 )
-from .quality_control import evaluate_asr_gates, evaluate_slice_qc
+from .quality_control import (
+    evaluate_asr_gates,
+    evaluate_corpus_rate_outliers,
+    evaluate_slice_qc,
+)
 from .schema import (
     SCHEMA_VERSION,
     compute_file_sha256,
@@ -59,6 +63,7 @@ __all__ = [
     "detect_boh_hallucination",
     "detect_repetition_anomaly",
     "evaluate_asr_gates",
+    "evaluate_corpus_rate_outliers",
     "evaluate_slice_qc",
     "export_enriched_dataset",
     "finalize_record_v2",

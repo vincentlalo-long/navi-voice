@@ -46,9 +46,16 @@
         "no_speech_min_avg_logprob": -0.8,
         "min_mean_word_prob": 0.45,
         "under_rate_min_duration_sec": 3.0,
-        "min_effective_cps": 1.2,
-        "max_effective_cps": 18.0,
-        "max_effective_mora_rate": 25.0
+        "min_effective_cps": null,
+        "max_effective_cps": null,
+        "max_effective_mora_rate": null,
+        "max_effective_unit_rate": null,
+        "min_language_probability": null,
+        "enforce_expected_language": false,
+        "extra_boh_substrings": [],
+        "enable_iqr_rate_filter": false,
+        "iqr_multiplier": 1.5,
+        "iqr_min_samples": 20
       },
       "gold": {
         "allowed_statuses": ["CLEAN", "SAFE"],
@@ -58,8 +65,8 @@
         "min_avg_logprob": -0.60,
         "max_no_speech_prob": 0.40,
         "max_compression_ratio": 2.0,
-        "min_effective_cps": 2.0,
-        "max_effective_cps": 15.0,
+        "min_effective_cps": null,
+        "max_effective_cps": null,
         "reference_status": "CLEAN",
         "reference_min_duration_sec": 3.5,
         "reference_max_duration_sec": 8.0
@@ -72,8 +79,8 @@
         "min_avg_logprob": -1.00,
         "max_no_speech_prob": 0.60,
         "max_compression_ratio": 2.4,
-        "min_effective_cps": 1.2,
-        "max_effective_cps": 18.0
+        "min_effective_cps": null,
+        "max_effective_cps": null
       }
     },
     "prosody": {

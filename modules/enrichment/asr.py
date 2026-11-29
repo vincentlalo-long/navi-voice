@@ -6,7 +6,8 @@ import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from .text_norm import canonicalize_japanese_text, compute_speaking_rates
+from .lang_profiles import normalize_language_code
+from .text_norm import canonicalize_text, compute_speaking_rates
 
 # Left as None until instantiation (unless patched in tests) so CUDA libs are
 # preloaded via modules.cuda_utils before CTranslate2 initializes.
@@ -80,14 +81,19 @@ class HardenedWhisperTranscriber:
         model_size: str,
         device: str,
         compute_type: str,
-        language: str = "ja",
+        language: Optional[str] = "ja",
         beam_size: int = 5,
         model: Optional[Any] = None,
     ) -> None:
         self.model_size = model_size
         self.device = device
         self.compute_type = compute_type
-        self.language = language
+        raw_lang = language.strip().lower() if isinstance(language, str) else None
+        if not raw_lang or raw_lang in ("auto", "unknown", "und", "generic"):
+            self.language: Optional[str] = None
+        else:
+            normalized_lang = normalize_language_code(raw_lang)
+            self.language = None if normalized_lang == "generic" else normalized_lang
         self.beam_size = int(beam_size)
 
         if model is not None:
@@ -128,7 +134,7 @@ class HardenedWhisperTranscriber:
         if self.model is None:
             raise RuntimeError("HardenedWhisperTranscriber model has been released.")
 
-        segments_iter, _ = self.model.transcribe(
+        segments_iter, info = self.model.transcribe(
             str(audio_path),
             language=self.language,
             beam_size=self.beam_size,
@@ -139,8 +145,29 @@ class HardenedWhisperTranscriber:
         )
         segments = list(segments_iter)
 
+        raw_detected_lang = getattr(info, "language", None)
+        detected_language: Optional[str] = (
+            normalize_language_code(raw_detected_lang)
+            if isinstance(raw_detected_lang, str) and raw_detected_lang.strip()
+            else None
+        )
+
+        raw_lang_prob = getattr(info, "language_probability", None)
+        language_probability: Optional[float] = None
+        if raw_lang_prob is not None:
+            try:
+                prob_val = float(raw_lang_prob)
+                if math.isfinite(prob_val):
+                    language_probability = round(prob_val, 4)
+            except (TypeError, ValueError):
+                pass
+
+        resolved_lang = normalize_language_code(
+            detected_language if self.language in (None, "", "auto") else self.language
+        )
+
         raw_text = "".join((getattr(seg, "text", "") or "") for seg in segments).strip()
-        canonical_text = canonicalize_japanese_text(raw_text)
+        canonical_text = canonicalize_text(raw_text, language=resolved_lang)
         avg_logprob = _compute_token_weighted_avg_logprob(segments)
         no_speech_prob = _compute_mean_no_speech_prob(segments)
         compression_ratio = _compute_utf8_compression_ratio(raw_text)
@@ -180,19 +207,25 @@ class HardenedWhisperTranscriber:
             fallback_dur = float(duration_sec) if math.isfinite(float(duration_sec)) else 0.2
             speech_duration_sec = max(0.2, fallback_dur)
 
-        rates = compute_speaking_rates(canonical_text, speech_duration_sec)
+        rates = compute_speaking_rates(canonical_text, speech_duration_sec, language=resolved_lang)
 
         return {
             "raw_text": raw_text,
             "canonical_text": canonical_text,
+            "language": str(rates["language"]),
+            "detected_language": detected_language,
+            "language_probability": language_probability,
             "avg_logprob": round(avg_logprob, 4),
             "no_speech_prob": round(no_speech_prob, 4),
             "compression_ratio": round(compression_ratio, 4),
             "mean_word_prob": round(mean_word_prob, 4),
             "speech_duration_sec": round(float(rates["speech_duration_sec"]), 4),
+            "speech_unit_type": str(rates["speech_unit_type"]),
             "clean_char_count": int(rates["clean_char_count"]),
+            "estimated_unit_count": float(rates["estimated_unit_count"]),
             "estimated_mora_count": float(rates["estimated_mora_count"]),
             "effective_cps": round(float(rates["effective_cps"]), 4),
+            "effective_unit_rate": round(float(rates["effective_unit_rate"]), 4),
             "effective_mora_rate": round(float(rates["effective_mora_rate"]), 4),
             "hallucination_flags": [],
         }
