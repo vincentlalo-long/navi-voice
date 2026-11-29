@@ -7,7 +7,7 @@ NumPy and SciPy, and assigns speaker-relative low/normal/high prosody bins.
 
 from functools import lru_cache
 import math
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
@@ -20,6 +20,8 @@ _PROSODY_KEYS = (
     "f0_median_hz",
     "f0_iqr_hz",
     "f0_slope_hz_per_sec",
+    "f0_iqr_st",
+    "f0_slope_st_per_sec",
     "voiced_fraction",
     "spectral_centroid_hz",
     "spectral_flatness",
@@ -159,7 +161,7 @@ def extract_prosody_features(
     Extract acoustic prosody features from a waveform buffer.
 
     Guarded against empty, short (< 40 ms), non-finite, and silent/DC buffers;
-    always returns finite Python floats for all 8 prosody keys.
+    always returns finite Python floats for all 10 prosody keys.
     """
     if sampling_rate <= 0 or f0_min_hz <= 0.0 or f0_max_hz <= f0_min_hz:
         return _empty_prosody_features()
@@ -243,6 +245,11 @@ def extract_prosody_features(
         f0_median_hz = float(np.median(voiced_f0))
         p25, p75 = np.percentile(voiced_f0, [25.0, 75.0])
         f0_iqr_hz = float(p75 - p25)
+        f0_iqr_st = (
+            float(12.0 * math.log2(p75 / p25))
+            if p25 > 0.0 and p75 > 0.0
+            else 0.0
+        )
 
         t_last = float(active_times[-1])
         tail_mask = voiced_mask & (active_times >= (t_last - 0.250 - 1e-9))
@@ -254,19 +261,30 @@ def extract_prosody_features(
             if denom_t > 1e-12:
                 df = f_tail - np.mean(f_tail)
                 f0_slope_hz_per_sec = float(np.sum(dt * df) / denom_t)
+                st_tail = 12.0 * np.log2(
+                    np.maximum(f_tail, 1e-6) / max(f0_median_hz, 1e-6)
+                )
+                dst = st_tail - np.mean(st_tail)
+                f0_slope_st_per_sec = float(np.sum(dt * dst) / denom_t)
             else:
                 f0_slope_hz_per_sec = 0.0
+                f0_slope_st_per_sec = 0.0
         else:
             f0_slope_hz_per_sec = 0.0
+            f0_slope_st_per_sec = 0.0
     else:
         f0_median_hz = 0.0
         f0_iqr_hz = 0.0
         f0_slope_hz_per_sec = 0.0
+        f0_iqr_st = 0.0
+        f0_slope_st_per_sec = 0.0
 
     result = {
         "f0_median_hz": f0_median_hz,
         "f0_iqr_hz": f0_iqr_hz,
         "f0_slope_hz_per_sec": f0_slope_hz_per_sec,
+        "f0_iqr_st": f0_iqr_st,
+        "f0_slope_st_per_sec": f0_slope_st_per_sec,
         "voiced_fraction": voiced_fraction,
         "spectral_centroid_hz": spectral_centroid_hz,
         "spectral_flatness": spectral_flatness,
@@ -296,7 +314,7 @@ def _finite_float(val: Any) -> Optional[float]:
 def _extract_speed(record: Dict[str, Any]) -> Optional[float]:
     asr = record.get("asr_diagnostics")
     if isinstance(asr, dict):
-        for key in ("effective_mora_rate", "effective_cps"):
+        for key in ("effective_unit_rate", "effective_mora_rate", "effective_cps"):
             val = _finite_float(asr.get(key))
             if val is not None:
                 return val
@@ -311,33 +329,70 @@ def _extract_energy(record: Dict[str, Any]) -> Optional[float]:
     return None
 
 
-def _compute_p20_p80(values: List[float]) -> Tuple[float, float]:
+def _compute_quantiles(values: List[float], edges: Tuple[float, ...]) -> List[float]:
     if not values:
-        return 0.0, 0.0
-    p20, p80 = np.percentile(np.asarray(values, dtype=np.float64), [20.0, 80.0])
-    return float(p20), float(p80)
+        return [0.0] * len(edges)
+    qs = np.percentile(np.asarray(values, dtype=np.float64), list(edges))
+    return [float(q) for q in np.atleast_1d(qs)]
 
 
 def _bin_value(
-    value: Optional[float], p20: float, p80: float, has_quantiles: bool
+    value: Optional[float],
+    thresholds: Sequence[float],
+    labels: Sequence[str],
+    has_quantiles: bool,
 ) -> str:
+    mid_idx = len(labels) // 2
     if value is None or not has_quantiles:
-        return "normal"
-    if value < p20:
-        return "low"
-    if value > p80:
-        return "high"
-    return "normal"
+        return labels[mid_idx]
+    mid_edge = len(thresholds) // 2
+    for idx in range(mid_edge):
+        if value < thresholds[idx]:
+            return labels[idx]
+    for idx in range(len(thresholds) - 1, mid_edge - 1, -1):
+        if value > thresholds[idx]:
+            return labels[idx + 1]
+    return labels[mid_idx]
 
 
 def assign_speaker_prosody_bins(
     records: List[Dict[str, Any]],
     eligible_predicate: Optional[Callable[[Dict[str, Any]], bool]] = None,
-) -> Dict[str, Dict[str, float]]:
+    min_voiced_fraction: float = 0.15,
+    bin_edges: Sequence[float] = (20.0, 80.0),
+    bin_labels: Optional[Sequence[str]] = None,
+) -> Dict[str, Dict[str, Any]]:
     """
-    Fit speaker-relative P20/P80 quantiles on eligible records and assign
+    Fit speaker-relative percentile quantiles on eligible records and assign
     ``record["prosody"]["bins"] = {"pitch", "speed", "energy"}`` in place.
     """
+    if not math.isfinite(min_voiced_fraction) or not (0.0 <= min_voiced_fraction <= 1.0):
+        raise ValueError(
+            f"min_voiced_fraction must be within [0.0, 1.0], got {min_voiced_fraction}"
+        )
+
+    edges = tuple(float(edge) for edge in bin_edges)
+    if not edges:
+        raise ValueError("bin_edges must be non-empty")
+    for idx, edge in enumerate(edges):
+        if not math.isfinite(edge) or not (0.0 <= edge <= 100.0):
+            raise ValueError(f"bin_edges must be in [0.0, 100.0], got {edges}")
+        if idx > 0 and edge <= edges[idx - 1]:
+            raise ValueError(f"bin_edges must be strictly increasing, got {edges}")
+
+    if bin_labels is None:
+        if len(edges) != 2:
+            raise ValueError(
+                "bin_labels must be provided when len(bin_edges) != 2"
+            )
+        labels: Tuple[str, ...] = ("low", "normal", "high")
+    else:
+        labels = tuple(str(lbl) for lbl in bin_labels)
+        if len(labels) != len(edges) + 1:
+            raise ValueError(
+                f"Expected {len(edges) + 1} bin_labels for {len(edges)} bin_edges, got {len(labels)}"
+            )
+
     predicate = eligible_predicate if eligible_predicate is not None else _default_eligible
 
     grouped: Dict[str, List[Dict[str, Any]]] = {}
@@ -345,7 +400,10 @@ def assign_speaker_prosody_bins(
         speaker = record.get("speaker") or "default"
         grouped.setdefault(speaker, []).append(record)
 
-    quantiles: Dict[str, Dict[str, float]] = {}
+    is_default_edges = edges == (20.0, 80.0)
+    include_edges_meta = not (is_default_edges and bin_labels is None)
+
+    quantiles: Dict[str, Dict[str, Any]] = {}
     for speaker, spk_records in grouped.items():
         pitch_vals: List[float] = []
         speed_vals: List[float] = []
@@ -358,7 +416,12 @@ def assign_speaker_prosody_bins(
             if isinstance(prosody, dict):
                 vf = _finite_float(prosody.get("voiced_fraction"))
                 f0 = _finite_float(prosody.get("f0_median_hz"))
-                if vf is not None and vf >= 0.15 and f0 is not None and f0 > 0.0:
+                if (
+                    vf is not None
+                    and vf >= min_voiced_fraction
+                    and f0 is not None
+                    and f0 > 0.0
+                ):
                     pitch_vals.append(f0)
 
             spd = _extract_speed(rec)
@@ -369,18 +432,35 @@ def assign_speaker_prosody_bins(
             if eng is not None:
                 energy_vals.append(eng)
 
-        pitch_p20, pitch_p80 = _compute_p20_p80(pitch_vals)
-        speed_p20, speed_p80 = _compute_p20_p80(speed_vals)
-        energy_p20, energy_p80 = _compute_p20_p80(energy_vals)
+        pitch_qs = _compute_quantiles(pitch_vals, edges)
+        speed_qs = _compute_quantiles(speed_vals, edges)
+        energy_qs = _compute_quantiles(energy_vals, edges)
 
-        quantiles[speaker] = {
-            "pitch_p20": pitch_p20,
-            "pitch_p80": pitch_p80,
-            "speed_p20": speed_p20,
-            "speed_p80": speed_p80,
-            "energy_p20": energy_p20,
-            "energy_p80": energy_p80,
-        }
+        spk_quantiles: Dict[str, Any] = {}
+        for dim_name, qs in (
+            ("pitch", pitch_qs),
+            ("speed", speed_qs),
+            ("energy", energy_qs),
+        ):
+            if is_default_edges:
+                spk_quantiles[f"{dim_name}_p20"] = qs[0]
+                spk_quantiles[f"{dim_name}_p80"] = qs[1]
+            else:
+                for edge, q_val in zip(edges, qs):
+                    edge_key = str(int(edge)) if edge.is_integer() else str(edge)
+                    spk_quantiles[f"{dim_name}_p{edge_key}"] = q_val
+
+        if include_edges_meta:
+            spk_quantiles["edges"] = {
+                "percentiles": list(edges),
+                "labels": list(labels),
+                "min_voiced_fraction": float(min_voiced_fraction),
+                "pitch": list(pitch_qs),
+                "speed": list(speed_qs),
+                "energy": list(energy_qs),
+            }
+
+        quantiles[speaker] = spk_quantiles
 
         has_pitch = len(pitch_vals) > 0
         has_speed = len(speed_vals) > 0
@@ -394,16 +474,21 @@ def assign_speaker_prosody_bins(
 
             vf = _finite_float(prosody.get("voiced_fraction"))
             f0 = _finite_float(prosody.get("f0_median_hz"))
-            if vf is None or vf < 0.15 or f0 is None or f0 <= 0.0:
+            if (
+                vf is None
+                or vf < min_voiced_fraction
+                or f0 is None
+                or f0 <= 0.0
+            ):
                 pitch_bin = "unvoiced"
             else:
-                pitch_bin = _bin_value(f0, pitch_p20, pitch_p80, has_pitch)
+                pitch_bin = _bin_value(f0, pitch_qs, labels, has_pitch)
 
             speed_bin = _bin_value(
-                _extract_speed(rec), speed_p20, speed_p80, has_speed
+                _extract_speed(rec), speed_qs, labels, has_speed
             )
             energy_bin = _bin_value(
-                _extract_energy(rec), energy_p20, energy_p80, has_energy
+                _extract_energy(rec), energy_qs, labels, has_energy
             )
 
             prosody["bins"] = {

@@ -42,6 +42,8 @@ class TestProsody(unittest.TestCase):
                     "f0_median_hz",
                     "f0_iqr_hz",
                     "f0_slope_hz_per_sec",
+                    "f0_iqr_st",
+                    "f0_slope_st_per_sec",
                     "voiced_fraction",
                     "spectral_centroid_hz",
                     "spectral_flatness",

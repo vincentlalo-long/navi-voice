@@ -86,7 +86,9 @@
     "prosody": {
       "f0_min_hz": 75.0,
       "f0_max_hz": 550.0,
-      "min_voiced_fraction_for_pitch_bins": 0.15
+      "min_voiced_fraction_for_pitch_bins": 0.15,
+      "bin_edges": [20.0, 80.0],
+      "bin_labels": ["low", "normal", "high"]
     },
     "packager": {
       "val_ratio": 0.05,
