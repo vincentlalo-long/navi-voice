@@ -109,7 +109,9 @@
       "block_size": 20,
       "seed": 42,
       "top_candidates_per_cat": 8,
-      "active_per_cat": 3
+      "active_per_cat": 3,
+      "reference_target_duration_sec": null,
+      "style_prompt_template": "{language} speaker, {category} tone, {delivery} delivery, {pitch} pitch, {speed} speed, {energy} energy."
     }
   }
 }

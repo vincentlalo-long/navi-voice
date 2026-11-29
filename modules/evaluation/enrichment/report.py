@@ -198,8 +198,9 @@ def _render_markdown_report(
     ])
 
     prosody = metrics["prosody_summary"]
+    min_vf = float(prosody.get("min_voiced_fraction", 0.15))
     lines.append(
-        f"- **Scope:** `{prosody['scope']}` | **Voiced Slices ($\\ge 0.15$):** {prosody['voiced_count']} | "
+        f"- **Scope:** `{prosody['scope']}` | **Voiced Slices ($\\ge {min_vf:.2f}$):** {prosody['voiced_count']} | "
         f"**Unvoiced Slices:** {prosody['unvoiced_count']}"
     )
     lines.extend([
@@ -210,6 +211,7 @@ def _render_markdown_report(
     for feature_key in (
         "f0_median_hz",
         "f0_iqr_hz",
+        "f0_iqr_st",
         "voiced_fraction",
         "spectral_centroid_hz",
         "spectral_flatness",
@@ -218,6 +220,7 @@ def _render_markdown_report(
         "raw_rms_db",
         "duration_sec",
         "effective_cps",
+        "effective_unit_rate",
         "effective_mora_rate",
         "avg_logprob",
         "no_speech_prob",
@@ -242,12 +245,13 @@ def generate_enrichment_report(
     records: List[Dict[str, Any]],
     output_dir: Path,
     run_meta: Optional[Dict[str, Any]] = None,
+    cfg: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Path]:
     """Compute enrichment metrics, render PNG figures, and write JSON/Markdown reports."""
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    metrics = compute_enrichment_metrics(records)
+    metrics = compute_enrichment_metrics(records, cfg=cfg)
     meta = _build_provenance_meta(run_meta)
 
     waterfall_png = out_dir / "qc_waterfall.png"

@@ -10,7 +10,8 @@ import shutil
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from .quality_control import evaluate_slice_qc
+from .lang_profiles import get_language_label
+from .quality_control import DEFAULT_GOLD_QC_CFG, _extract_section_cfg, evaluate_slice_qc
 from .schema import default_human_review, finalize_record_v2, resolve_effective_emotion
 
 DEFAULT_PACKAGER_CFG: Dict[str, Any] = {
@@ -19,14 +20,11 @@ DEFAULT_PACKAGER_CFG: Dict[str, Any] = {
     "seed": 42,
     "top_candidates_per_cat": 8,
     "active_per_cat": 3,
-}
-
-_LANG_LABELS: Dict[str, str] = {
-    "JA": "Japanese",
-    "JP": "Japanese",
-    "EN": "English",
-    "ZH": "Chinese",
-    "KO": "Korean",
+    "reference_target_duration_sec": None,
+    "style_prompt_template": (
+        "{language} speaker, {category} tone, {delivery} delivery, "
+        "{pitch} pitch, {speed} speed, {energy} energy."
+    ),
 }
 
 _CSV_FIELDNAMES: List[str] = [
@@ -58,13 +56,17 @@ _CSV_FIELDNAMES: List[str] = [
     "verified_delivery",
     "f0_median_hz",
     "f0_iqr_hz",
+    "f0_iqr_st",
     "voiced_fraction",
     "spectral_centroid_hz",
     "energy_std_db",
     "pitch_bin",
     "speed_bin",
     "energy_bin",
+    "effective_unit_rate",
     "effective_mora_rate",
+    "detected_language",
+    "language_probability",
     "avg_logprob",
     "no_speech_prob",
     "compression_ratio",
@@ -142,6 +144,40 @@ def _extract_packager_cfg(cfg: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     return resolved
 
 
+def _resolve_default_label(cfg: Optional[Dict[str, Any]]) -> str:
+    """Resolve fallback emotion label from cfg['emotion_rules']['default_label'] when configured."""
+    if isinstance(cfg, dict):
+        rules = cfg.get("emotion_rules")
+        if isinstance(rules, dict):
+            raw = rules.get("default_label")
+            if isinstance(raw, str) and raw.strip():
+                return raw.strip()
+    return "Neutral/Dialogue"
+
+
+def _resolve_reference_target_duration(
+    cfg: Optional[Dict[str, Any]],
+    pkg_cfg: Dict[str, Any],
+) -> float:
+    """Resolve target reference duration from packager cfg, custom gold ref window, or 5.2s."""
+    explicit = pkg_cfg.get("reference_target_duration_sec")
+    if explicit is not None:
+        parsed = _safe_float(explicit, 5.2)
+        if parsed > 0.0:
+            return parsed
+
+    gold_cfg = _extract_section_cfg(cfg, "gold", DEFAULT_GOLD_QC_CFG)
+    default_min = float(DEFAULT_GOLD_QC_CFG["reference_min_duration_sec"])
+    default_max = float(DEFAULT_GOLD_QC_CFG["reference_max_duration_sec"])
+    ref_min = _safe_float(gold_cfg.get("reference_min_duration_sec"), default_min)
+    ref_max = _safe_float(gold_cfg.get("reference_max_duration_sec"), default_max)
+    if abs(ref_min - default_min) > 1e-9 or abs(ref_max - default_max) > 1e-9:
+        midpoint = (ref_min + ref_max) / 2.0
+        if midpoint > 0.0:
+            return midpoint
+    return 5.2
+
+
 def sanitize_list_field(text: str) -> str:
     """Strip pipe delimiters and control whitespace so .list lines keep 4 columns."""
     replaced = re.sub(r"[|\r\n\t]", " ", str(text or ""))
@@ -174,6 +210,7 @@ def build_leakage_safe_splits(
     val_ratio: float = 0.05,
     block_size: int = 20,
     seed: int = 42,
+    default_label: str = "Neutral/Dialogue",
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Split usable training records into leakage-safe (train, val) lists.
 
@@ -234,7 +271,7 @@ def build_leakage_safe_splits(
         return sorted_usable, []
 
     comp_cats: List[set[str]] = [
-        {resolve_effective_emotion(sorted_usable[pos])[0] for pos in comp}
+        {resolve_effective_emotion(sorted_usable[pos], default_label=default_label)[0] for pos in comp}
         for comp in components
     ]
     comp_sizes: List[int] = [len(comp) for comp in components]
@@ -302,9 +339,12 @@ def select_reference_prompts(
     records: List[Dict[str, Any]],
     top_candidates_per_cat: int = 8,
     active_per_cat: int = 3,
+    target_duration_sec: float = 5.2,
+    default_label: str = "Neutral/Dialogue",
 ) -> Tuple[Dict[str, List[Dict[str, Any]]], Dict[str, List[Dict[str, Any]]]]:
     """Build two-stage reference candidates and active reference prompts per category."""
     sorted_records = sorted(records, key=_record_sort_key)
+    target_dur = _safe_float(target_duration_sec, 5.2)
 
     neighbors: Dict[int, Tuple[Optional[str], Optional[str]]] = {}
     for idx, rec in enumerate(sorted_records):
@@ -323,7 +363,10 @@ def select_reference_prompts(
         if not isinstance(qc, dict) or qc.get("usable_for_reference") is not True:
             continue
 
-        eff_cat, eff_delivery, human_verified = resolve_effective_emotion(rec)
+        eff_cat, eff_delivery, human_verified = resolve_effective_emotion(
+            rec,
+            default_label=default_label,
+        )
         if eff_cat == "Uncertain":
             continue
 
@@ -335,7 +378,7 @@ def select_reference_prompts(
         avg_logprob = _safe_float(asr_diag.get("avg_logprob"), -99.0)
         confidence = _safe_float(auto_tags.get("confidence"), 0.0)
         duration_sec = _safe_float(rec.get("duration_sec"), 0.0)
-        numeric_score = round(avg_logprob, 4) + 0.5 * confidence - 0.08 * abs(duration_sec - 5.2)
+        numeric_score = round(avg_logprob, 4) + 0.5 * confidence - 0.08 * abs(duration_sec - target_dur)
 
         prev_fn, next_fn = neighbors.get(id(rec), (None, None))
         candidate_obj: Dict[str, Any] = {
@@ -394,6 +437,7 @@ def apply_human_curation_file(
     by_filename: Dict[str, Dict[str, Any]] = {
         str(rec["filename"]): rec for rec in records if rec.get("filename")
     }
+    default_label = _resolve_default_label(cfg)
 
     updated_filenames: set[str] = set()
     for entry in _iter_curation_entries(payload):
@@ -419,8 +463,8 @@ def apply_human_curation_file(
             continue
 
         record["human_review"] = _copy_human_review(human_review)
-        record["qc"] = evaluate_slice_qc(record, cfg=cfg)
-        finalize_record_v2(record)
+        record["qc"] = evaluate_slice_qc(record, cfg=cfg, default_label=default_label)
+        finalize_record_v2(record, default_label=default_label)
         updated_filenames.add(filename)
 
     return len(updated_filenames)
@@ -433,7 +477,10 @@ def _scalarize_csv_value(value: Any) -> Any:
     return value
 
 
-def _flatten_record_for_csv(record: Dict[str, Any]) -> Dict[str, Any]:
+def _flatten_record_for_csv(
+    record: Dict[str, Any],
+    default_label: str = "Neutral/Dialogue",
+) -> Dict[str, Any]:
     """Flatten a Schema v2.0 record into scalar-only CSV columns."""
     qc = record.get("qc") if isinstance(record.get("qc"), dict) else {}
     vocal = record.get("vocal_expression") if isinstance(record.get("vocal_expression"), dict) else {}
@@ -444,7 +491,10 @@ def _flatten_record_for_csv(record: Dict[str, Any]) -> Dict[str, Any]:
     asr_diag = record.get("asr_diagnostics") if isinstance(record.get("asr_diagnostics"), dict) else {}
     prov = record.get("provenance") if isinstance(record.get("provenance"), dict) else {}
 
-    eff_cat, eff_delivery, human_verified = resolve_effective_emotion(record)
+    eff_cat, eff_delivery, human_verified = resolve_effective_emotion(
+        record,
+        default_label=default_label,
+    )
 
     flat: Dict[str, Any] = {
         "id": record.get("id"),
@@ -475,13 +525,17 @@ def _flatten_record_for_csv(record: Dict[str, Any]) -> Dict[str, Any]:
         "verified_delivery": human_review.get("verified_delivery"),
         "f0_median_hz": prosody.get("f0_median_hz"),
         "f0_iqr_hz": prosody.get("f0_iqr_hz"),
+        "f0_iqr_st": prosody.get("f0_iqr_st"),
         "voiced_fraction": prosody.get("voiced_fraction"),
         "spectral_centroid_hz": prosody.get("spectral_centroid_hz"),
         "energy_std_db": prosody.get("energy_std_db"),
         "pitch_bin": bins.get("pitch"),
         "speed_bin": bins.get("speed"),
         "energy_bin": bins.get("energy"),
+        "effective_unit_rate": asr_diag.get("effective_unit_rate"),
         "effective_mora_rate": asr_diag.get("effective_mora_rate"),
+        "detected_language": asr_diag.get("detected_language"),
+        "language_probability": asr_diag.get("language_probability"),
         "avg_logprob": asr_diag.get("avg_logprob"),
         "no_speech_prob": asr_diag.get("no_speech_prob"),
         "compression_ratio": asr_diag.get("compression_ratio"),
@@ -492,20 +546,39 @@ def _flatten_record_for_csv(record: Dict[str, Any]) -> Dict[str, Any]:
     return {col: _scalarize_csv_value(flat.get(col)) for col in _CSV_FIELDNAMES}
 
 
-def _build_style_prompt(record: Dict[str, Any], speaker_lang: str) -> str:
+def _build_style_prompt(
+    record: Dict[str, Any],
+    speaker_lang: str,
+    template: Optional[str] = None,
+    default_label: str = "Neutral/Dialogue",
+) -> str:
     """Build a natural-language style prompt describing speaker, emotion, delivery, and prosody."""
-    lang_code = str(speaker_lang or "").strip()
-    lang_label = _LANG_LABELS.get(lang_code.upper(), lang_code or "Unknown")
-    eff_cat, eff_delivery, _ = resolve_effective_emotion(record)
+    lang_label = get_language_label(speaker_lang)
+    eff_cat, eff_delivery, _ = resolve_effective_emotion(record, default_label=default_label)
     prosody = record.get("prosody") if isinstance(record.get("prosody"), dict) else {}
     bins = prosody.get("bins") if isinstance(prosody.get("bins"), dict) else {}
     pitch = str(bins.get("pitch") or "normal")
     speed = str(bins.get("speed") or "normal")
     energy = str(bins.get("energy") or "normal")
-    return (
-        f"{lang_label} speaker, {eff_cat} tone, {eff_delivery} delivery, "
-        f"{pitch} pitch, {speed} speed, {energy} energy."
+
+    default_template = str(DEFAULT_PACKAGER_CFG["style_prompt_template"])
+    chosen_template = (
+        str(template)
+        if isinstance(template, str) and template.strip()
+        else default_template
     )
+    context = {
+        "language": lang_label,
+        "category": eff_cat,
+        "delivery": eff_delivery,
+        "pitch": pitch,
+        "speed": speed,
+        "energy": energy,
+    }
+    try:
+        return chosen_template.format(**context)
+    except (KeyError, ValueError, IndexError):
+        return default_template.format(**context)
 
 
 def _write_list_file(
@@ -541,9 +614,12 @@ def export_enriched_dataset(
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     pkg_cfg = _extract_packager_cfg(cfg)
+    default_label = _resolve_default_label(cfg)
+    target_duration_sec = _resolve_reference_target_duration(cfg, pkg_cfg)
+    style_template = pkg_cfg.get("style_prompt_template")
 
     for rec in records:
-        finalize_record_v2(rec)
+        finalize_record_v2(rec, default_label=default_label)
 
     metadata_json_path = out_dir / "metadata.json"
     metadata_json_path.write_text(
@@ -556,7 +632,7 @@ def export_enriched_dataset(
         writer = csv.DictWriter(handle, fieldnames=_CSV_FIELDNAMES)
         writer.writeheader()
         for rec in records:
-            writer.writerow(_flatten_record_for_csv(rec))
+            writer.writerow(_flatten_record_for_csv(rec, default_label=default_label))
 
     usable_records = [
         rec
@@ -578,6 +654,7 @@ def export_enriched_dataset(
         val_ratio=float(pkg_cfg["val_ratio"]),
         block_size=int(pkg_cfg["block_size"]),
         seed=int(pkg_cfg["seed"]),
+        default_label=default_label,
     )
     train_list_path = out_dir / "train.list"
     val_list_path = out_dir / "val.list"
@@ -587,14 +664,22 @@ def export_enriched_dataset(
     manifest_jsonl_path = out_dir / "manifest.jsonl"
     with manifest_jsonl_path.open("w", encoding="utf-8") as handle:
         for rec in usable_records:
-            eff_cat, eff_delivery, _ = resolve_effective_emotion(rec)
+            eff_cat, eff_delivery, _ = resolve_effective_emotion(
+                rec,
+                default_label=default_label,
+            )
             entry = {
                 **rec,
                 "speaker": speaker_name,
                 "language": speaker_lang,
                 "effective_category": eff_cat,
                 "effective_delivery": eff_delivery,
-                "style_prompt": _build_style_prompt(rec, speaker_lang),
+                "style_prompt": _build_style_prompt(
+                    rec,
+                    speaker_lang,
+                    template=style_template,
+                    default_label=default_label,
+                ),
             }
             handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
@@ -602,6 +687,8 @@ def export_enriched_dataset(
         records,
         top_candidates_per_cat=int(pkg_cfg["top_candidates_per_cat"]),
         active_per_cat=int(pkg_cfg["active_per_cat"]),
+        target_duration_sec=target_duration_sec,
+        default_label=default_label,
     )
     ref_candidates_path = out_dir / "reference_candidates.json"
     ref_prompts_path = out_dir / "reference_prompts.json"

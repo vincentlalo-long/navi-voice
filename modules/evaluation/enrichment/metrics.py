@@ -5,7 +5,8 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 
-from modules.enrichment.quality_control import DEFAULT_SILVER_QC_CFG
+from modules.enrichment.packager import _resolve_default_label
+from modules.enrichment.quality_control import DEFAULT_SILVER_QC_CFG, _extract_section_cfg
 from modules.enrichment.schema import resolve_effective_emotion
 
 
@@ -55,29 +56,61 @@ def _summarize_numeric(values: List[float], decimals: int = 4) -> Dict[str, Any]
     }
 
 
-def _is_acoustic_safe(record: Dict[str, Any]) -> bool:
+def _extract_min_voiced_fraction(cfg: Optional[Dict[str, Any]]) -> float:
+    """Resolve min_voiced_fraction_for_pitch_bins from enrichment.prosody config, defaulting to 0.15."""
+    default = 0.15
+    if not isinstance(cfg, dict):
+        return default
+    candidate: Any = cfg
+    if isinstance(candidate.get("enrichment"), dict):
+        candidate = candidate["enrichment"]
+    if isinstance(candidate.get("prosody"), dict):
+        candidate = candidate["prosody"]
+    if isinstance(candidate, dict):
+        val = _safe_float(candidate.get("min_voiced_fraction_for_pitch_bins"))
+        if val is not None and 0.0 <= val <= 1.0:
+            return val
+    return default
+
+
+def _is_acoustic_safe(
+    record: Dict[str, Any],
+    silver_cfg: Optional[Dict[str, Any]] = None,
+) -> bool:
     """Check Phase 2 acoustic safety aligned with SILVER QC limits."""
+    cfg_map = silver_cfg if silver_cfg is not None else DEFAULT_SILVER_QC_CFG
     status = str(record.get("status") or "")
     dur = _safe_float(record.get("duration_sec"), 0.0) or 0.0
     clip = _safe_float(record.get("clipping_rate"), 0.0) or 0.0
-    disallowed = set(DEFAULT_SILVER_QC_CFG["disallowed_statuses"])
+    disallowed = set(cfg_map.get("disallowed_statuses") or ())
+    max_clip = _safe_float(
+        cfg_map.get("max_clipping_rate_exclusive"),
+        float(DEFAULT_SILVER_QC_CFG["max_clipping_rate_exclusive"]),
+    )
+    min_dur = _safe_float(
+        cfg_map.get("min_duration_sec"),
+        float(DEFAULT_SILVER_QC_CFG["min_duration_sec"]),
+    )
+    max_dur = _safe_float(
+        cfg_map.get("max_duration_sec"),
+        float(DEFAULT_SILVER_QC_CFG["max_duration_sec"]),
+    )
     return (
         status not in disallowed
-        and clip < float(DEFAULT_SILVER_QC_CFG["max_clipping_rate_exclusive"])
-        and float(DEFAULT_SILVER_QC_CFG["min_duration_sec"])
-        <= dur
-        <= float(DEFAULT_SILVER_QC_CFG["max_duration_sec"])
+        and clip < float(max_clip)
+        and float(min_dur) <= dur <= float(max_dur)
     )
 
 
 def _compute_category_breakdown(
     records: List[Dict[str, Any]],
+    default_label: str = "Neutral/Dialogue",
 ) -> Dict[str, Dict[str, Any]]:
     """Aggregate slice counts, QC tier counts, and durations per effective category."""
     total_count = len(records)
     buckets: Dict[str, Dict[str, Any]] = {}
     for rec in records:
-        cat, _, _ = resolve_effective_emotion(rec)
+        cat, _, _ = resolve_effective_emotion(rec, default_label=default_label)
         dur = _safe_float(rec.get("duration_sec"), 0.0) or 0.0
         qc = rec.get("qc") if isinstance(rec.get("qc"), dict) else {}
         tier = str(qc.get("tier") or "")
@@ -116,8 +149,15 @@ def _compute_category_breakdown(
     return result
 
 
-def compute_enrichment_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
+def compute_enrichment_metrics(
+    records: List[Dict[str, Any]],
+    cfg: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
     """Compute waterfall, rejection, category, delivery, abstention, and prosody metrics."""
+    silver_cfg = _extract_section_cfg(cfg, "silver", DEFAULT_SILVER_QC_CFG)
+    min_voiced_fraction = _extract_min_voiced_fraction(cfg)
+    default_label = _resolve_default_label(cfg)
+
     total_slices = len(records)
     acoustic_safe = 0
     non_empty_asr = 0
@@ -142,7 +182,7 @@ def compute_enrichment_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
         dur = _safe_float(rec.get("duration_sec"), 0.0) or 0.0
         total_duration_sec += dur
 
-        if _is_acoustic_safe(rec):
+        if _is_acoustic_safe(rec, silver_cfg=silver_cfg):
             acoustic_safe += 1
             text = _extract_canonical_text(rec).strip()
             if text:
@@ -228,12 +268,12 @@ def compute_enrichment_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
     ]
     analysis_records = usable_records if has_any_qc else list(records)
 
-    categories = _compute_category_breakdown(analysis_records)
-    categories_all = _compute_category_breakdown(records)
+    categories = _compute_category_breakdown(analysis_records, default_label=default_label)
+    categories_all = _compute_category_breakdown(records, default_label=default_label)
 
     delivery_buckets: Dict[str, Dict[str, Any]] = {}
     for rec in analysis_records:
-        _, delivery_mode, _ = resolve_effective_emotion(rec)
+        _, delivery_mode, _ = resolve_effective_emotion(rec, default_label=default_label)
         dur = _safe_float(rec.get("duration_sec"), 0.0) or 0.0
         entry = delivery_buckets.setdefault(
             delivery_mode,
@@ -285,6 +325,7 @@ def compute_enrichment_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
 
     voiced_f0: List[float] = []
     voiced_f0_iqr: List[float] = []
+    voiced_f0_iqr_st: List[float] = []
     unvoiced_count = 0
     voiced_count = 0
     feature_lists: Dict[str, List[float]] = {
@@ -296,6 +337,7 @@ def compute_enrichment_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
         "raw_rms_db": [],
         "duration_sec": [],
         "effective_cps": [],
+        "effective_unit_rate": [],
         "effective_mora_rate": [],
         "avg_logprob": [],
         "no_speech_prob": [],
@@ -315,11 +357,14 @@ def compute_enrichment_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
             vf = _safe_float(prosody.get("voiced_fraction"))
             f0 = _safe_float(prosody.get("f0_median_hz"))
             iqr = _safe_float(prosody.get("f0_iqr_hz"))
-            if vf is not None and vf >= 0.15 and f0 is not None and f0 > 0.0:
+            iqr_st = _safe_float(prosody.get("f0_iqr_st"))
+            if vf is not None and vf >= min_voiced_fraction and f0 is not None and f0 > 0.0:
                 voiced_count += 1
                 voiced_f0.append(f0)
                 if iqr is not None:
                     voiced_f0_iqr.append(iqr)
+                if iqr_st is not None:
+                    voiced_f0_iqr_st.append(iqr_st)
             else:
                 unvoiced_count += 1
 
@@ -338,6 +383,7 @@ def compute_enrichment_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
         if isinstance(asr_diag, dict):
             for key in (
                 "effective_cps",
+                "effective_unit_rate",
                 "effective_mora_rate",
                 "avg_logprob",
                 "no_speech_prob",
@@ -349,10 +395,12 @@ def compute_enrichment_metrics(records: List[Dict[str, Any]]) -> Dict[str, Any]:
 
     prosody_summary: Dict[str, Any] = {
         "scope": "usable_for_training" if has_any_qc else "all_records",
+        "min_voiced_fraction": min_voiced_fraction,
         "voiced_count": voiced_count,
         "unvoiced_count": unvoiced_count,
         "f0_median_hz": _summarize_numeric(voiced_f0, decimals=2),
         "f0_iqr_hz": _summarize_numeric(voiced_f0_iqr, decimals=2),
+        "f0_iqr_st": _summarize_numeric(voiced_f0_iqr_st, decimals=4),
     }
     for key, vals in feature_lists.items():
         prosody_summary[key] = _summarize_numeric(vals, decimals=4)

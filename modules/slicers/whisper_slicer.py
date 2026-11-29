@@ -9,6 +9,28 @@ import scipy.signal
 from .base import BaseSlicer, merge_short_segments, validate_intervals
 from .. import cuda_utils  # Ensure CUDA shared libraries are pre-loaded
 
+_SENTENCE_END_CHARS: Tuple[str, ...] = ("。", "！", "？", "!", "?", "…", "\n")
+_CLAUSE_PUNCT_CHARS: Tuple[str, ...] = ("、", ",", ";")
+_NON_TERMINAL_ABBREVS = frozenset({
+    "mr.",
+    "mrs.",
+    "ms.",
+    "dr.",
+    "prof.",
+    "sr.",
+    "jr.",
+    "st.",
+    "vs.",
+    "etc.",
+    "e.g.",
+    "i.e.",
+    "u.s.",
+    "u.k.",
+    "tp.",
+})
+_DECIMAL_TOKEN_RE = re.compile(r"^\d+\.\d+$")
+_SURROUNDING_QUOTES_BRACKETS = "\"'”’」』）)]“‘「『（(["
+
 
 class WhisperXSlicer(BaseSlicer):
     """
@@ -215,13 +237,35 @@ class WhisperXSlicer(BaseSlicer):
 
         return all_words
 
+    @staticmethod
+    def _is_sentence_end_token(token: str) -> bool:
+        """Return True if a word token ends an utterance without splitting decimals or abbreviations."""
+        if not token:
+            return False
+        if any(p in token for p in _SENTENCE_END_CHARS):
+            return True
+
+        stripped = token.strip()
+        if not stripped:
+            return False
+
+        core = stripped.strip(_SURROUNDING_QUOTES_BRACKETS)
+        if not core.endswith("."):
+            return False
+
+        lowered = core.lower()
+        if _DECIMAL_TOKEN_RE.match(lowered):
+            return False
+        if lowered in _NON_TERMINAL_ABBREVS:
+            return False
+        if len(core) == 2 and core[0].isalpha():
+            return False
+        return True
+
     def _group_words_into_sentences(self, all_words: List[Any]) -> List[Tuple[float, float]]:
-        """Group word timestamps into semantic clauses using Japanese/Latin punctuation rules."""
+        """Group word timestamps into semantic clauses using CJK/Latin punctuation rules."""
         if not all_words:
             return []
-
-        sentence_end_punct = set(["。", "！", "？", "!", "?", "…", "\n"])
-        clause_punct = set(["、", ",", ";"])
 
         sentences: List[Tuple[float, float]] = []
         cur_sentence_words = []
@@ -235,10 +279,11 @@ class WhisperXSlicer(BaseSlicer):
 
         for i, w in enumerate(all_words):
             cur_sentence_words.append(w)
-            w_text = w.word.strip()
+            w_raw = str(getattr(w, "word", "") or "")
+            w_text = w_raw.strip()
 
-            is_end_punct = any(p in w_text for p in sentence_end_punct)
-            is_clause_punct = any(p in w_text for p in clause_punct)
+            is_end_punct = self._is_sentence_end_token(w_raw)
+            is_clause_punct = any(p in w_text for p in _CLAUSE_PUNCT_CHARS)
 
             has_next = (i + 1) < len(all_words)
             gap_to_next = (all_words[i + 1].start - w.end) if has_next else 999.0
