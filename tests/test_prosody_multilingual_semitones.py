@@ -103,6 +103,44 @@ class TestProsodySemitonesAndBins(unittest.TestCase):
         self.assertEqual(records[0]["prosody"]["bins"]["pitch"], "normal")
         self.assertEqual(records[0]["prosody"]["bins"]["energy"], "normal")
 
+    def test_assign_speaker_prosody_bins_supports_odd_length_bin_edges(self):
+        records = [
+            {
+                "speaker": "spk",
+                "raw_rms_db": -28.0 + i * 2.0,
+                "asr_diagnostics": {"effective_unit_rate": 3.0 + i * 1.0},
+                "prosody": {"f0_median_hz": 100.0 + i * 20.0, "voiced_fraction": 0.9},
+                "qc": {"tier": "GOLD"},
+            }
+            for i in range(4)
+        ]
+
+        # 1 edge -> 2 bins (median split)
+        assign_speaker_prosody_bins(
+            records,
+            bin_edges=(50.0,),
+            bin_labels=("low", "high"),
+        )
+        self.assertEqual(
+            [r["prosody"]["bins"]["pitch"] for r in records],
+            ["low", "low", "high", "high"],
+        )
+
+        # 3 edges -> 4 quartile bins: p25=115, p50=130, p75=145 for [100, 120, 140, 160]
+        assign_speaker_prosody_bins(
+            records,
+            bin_edges=(25.0, 50.0, 75.0),
+            bin_labels=("q1", "q2", "q3", "q4"),
+        )
+        self.assertEqual(
+            [r["prosody"]["bins"]["pitch"] for r in records],
+            ["q1", "q2", "q3", "q4"],
+        )
+        self.assertEqual(
+            [r["prosody"]["bins"]["speed"] for r in records],
+            ["q1", "q2", "q3", "q4"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

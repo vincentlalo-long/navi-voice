@@ -346,10 +346,11 @@ def _bin_value(
     if value is None or not has_quantiles:
         return labels[mid_idx]
     mid_edge = len(thresholds) // 2
-    for idx in range(mid_edge):
+    is_odd = len(thresholds) % 2
+    for idx in range(mid_edge + is_odd):
         if value < thresholds[idx]:
             return labels[idx]
-    for idx in range(len(thresholds) - 1, mid_edge - 1, -1):
+    for idx in range(len(thresholds) - 1, mid_edge - 1 + is_odd, -1):
         if value > thresholds[idx]:
             return labels[idx + 1]
     return labels[mid_idx]
