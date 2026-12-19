@@ -240,6 +240,23 @@ class TestQCAndCache(unittest.TestCase):
         self.assertFalse(qc_clip["usable_for_training"])
         self.assertTrue(len(qc_clip["reasons"]) > 0)
 
+        # High no_speech_prob with strong avg_logprob must NOT be falsely rejected
+        nsp_confident = _base_gold_record()
+        nsp_confident["asr_diagnostics"]["no_speech_prob"] = 0.75
+        nsp_confident["asr_diagnostics"]["avg_logprob"] = -0.25
+        qc_nsp_conf = evaluate_slice_qc(nsp_confident)
+        self.assertEqual(qc_nsp_conf["tier"], "SILVER")
+        self.assertTrue(qc_nsp_conf["usable_for_training"])
+        self.assertNotIn("no_speech_prob_above_silver", qc_nsp_conf["reasons"])
+
+        # High no_speech_prob WITH low avg_logprob must still REJECT
+        nsp_low_lp = _base_gold_record()
+        nsp_low_lp["asr_diagnostics"]["no_speech_prob"] = 0.75
+        nsp_low_lp["asr_diagnostics"]["avg_logprob"] = -0.85
+        qc_nsp_low = evaluate_slice_qc(nsp_low_lp)
+        self.assertEqual(qc_nsp_low["tier"], "REJECT")
+        self.assertIn("no_speech_prob_above_silver", qc_nsp_low["reasons"])
+
     def test_all_asr_gate_flags_and_cfg_override(self):
         base = {
             "raw_text": "承知しました。",

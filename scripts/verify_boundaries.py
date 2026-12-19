@@ -28,12 +28,12 @@ VOICE_ROOT = SCRIPT_DIR.parent
 if str(VOICE_ROOT) not in sys.path:
     sys.path.insert(0, str(VOICE_ROOT))
 
-from modules.audio_utils import evaluate_boundary_quality
+from modules.audio.utils import compute_edge_metrics
 
 
 def inspect_slice_boundaries(audio: np.ndarray, sampling_rate: int, edge_ms: float = 25.0) -> Dict[str, Any]:
-    """Calculate acoustic edge statistics using unified evaluate_boundary_quality."""
-    return evaluate_boundary_quality(audio, sampling_rate, edge_ms=edge_ms)
+    """Calculate acoustic edge statistics using unified compute_edge_metrics."""
+    return compute_edge_metrics(audio, sampling_rate, edge_ms=edge_ms)
 
 
 def main():
@@ -79,6 +79,7 @@ def main():
     results = []
     clean_count = 0
     safe_count = 0
+    too_short_count = 0
     warn_count = 0
     warnings: List[Tuple[str, Dict[str, float]]] = []
 
@@ -92,6 +93,8 @@ def main():
             clean_count += 1
         elif metrics["status"] == "SAFE":
             safe_count += 1
+        elif metrics["status"] == "TOO_SHORT":
+            too_short_count += 1
         else:
             warn_count += 1
             warnings.append((wav_file.name, metrics))
@@ -99,14 +102,16 @@ def main():
     total = len(wav_files)
     clean_pct = (clean_count / total) * 100
     safe_pct = (safe_count / total) * 100
+    too_short_pct = (too_short_count / total) * 100
     warn_pct = (warn_count / total) * 100
 
     print("\n" + "=" * 50)
     print("BOUNDARY VERIFICATION REPORT:")
     print("=" * 50)
-    print(f"  * [CLEAN] (Quiet silence onset/offset):  {clean_count:3d} ({clean_pct:.1f}%)")
-    print(f"  * [SAFE]  (Gentle margin buffer onset):   {safe_count:3d} ({safe_pct:.1f}%)")
-    print(f"  * [WARN]  (Potential mid-speech cut):     {warn_count:3d} ({warn_pct:.1f}%)")
+    print(f"  * [CLEAN]     (Quiet silence onset/offset):  {clean_count:3d} ({clean_pct:.1f}%)")
+    print(f"  * [SAFE]      (Gentle margin buffer onset):  {safe_count:3d} ({safe_pct:.1f}%)")
+    print(f"  * [TOO_SHORT] (Shorter than 2x edge window): {too_short_count:3d} ({too_short_pct:.1f}%)")
+    print(f"  * [WARN]      (Potential mid-speech cut):    {warn_count:3d} ({warn_pct:.1f}%)")
     print("=" * 50)
 
     if warnings:
@@ -130,6 +135,8 @@ def main():
             "clean_percent": round(clean_pct, 2),
             "safe_count": safe_count,
             "safe_percent": round(safe_pct, 2),
+            "too_short_count": too_short_count,
+            "too_short_percent": round(too_short_pct, 2),
             "warn_count": warn_count,
             "warn_percent": round(warn_pct, 2),
             "details": results,

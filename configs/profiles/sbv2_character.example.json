@@ -1,0 +1,26 @@
+{
+  "_comment": "Minimal template for onboarding a new Style-BERT-VITS2 character. Copy to configs/profiles/<character_id>.json (ignored by git).",
+  "speaker": {
+    "name": "CharacterName",
+    "language": "JA",
+    "file_prefix": "character_id"
+  },
+  "paths": {
+    "raw_dir": "datasets/raw_<character_id>",
+    "output_dir": "datasets/processed",
+    "dataset_list": "dataset.list"
+  },
+  "audio": {
+    "slicer_method": "energy",
+    "sample_rate": 44100,
+    "target_peak_db": -1.0,
+    "normalization_method": "peak"
+  },
+  "asr": {
+    "model_size": "large-v3",
+    "device": "cuda",
+    "compute_type": "float16",
+    "beam_size": 5,
+    "language": "ja"
+  }
+}

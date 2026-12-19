@@ -391,6 +391,12 @@ def evaluate_slice_qc(
     resolved_lang = _resolve_qc_language(language, diag, cfg)
     profile = get_language_profile(resolved_lang)
 
+    asr_gate_cfg = _extract_section_cfg(
+        cfg,
+        "asr",
+        DEFAULT_ASR_GATE_CFG,
+        language_defaults=profile.asr_rate_defaults,
+    )
     gold_cfg = _extract_section_cfg(
         cfg,
         "gold",
@@ -430,7 +436,10 @@ def evaluate_slice_qc(
         reject_reasons.append("duration_outside_silver_range")
     if avg_logprob < float(silver_cfg["min_avg_logprob"]):
         reject_reasons.append("avg_logprob_below_silver")
-    if no_speech_prob > float(silver_cfg["max_no_speech_prob"]):
+    if (
+        no_speech_prob > float(silver_cfg["max_no_speech_prob"])
+        and avg_logprob < float(asr_gate_cfg["no_speech_min_avg_logprob"])
+    ):
         reject_reasons.append("no_speech_prob_above_silver")
     if compression_ratio > float(silver_cfg["max_compression_ratio"]):
         reject_reasons.append("compression_ratio_above_silver")

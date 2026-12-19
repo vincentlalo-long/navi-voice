@@ -1,7 +1,6 @@
 import json
 import unittest
 from pathlib import Path
-from modules.classifier import CategoryClassifier as LegacyShimClassifier
 from modules.tagging.classifier import TAGGER_VERSION, CategoryClassifier
 
 
@@ -14,8 +13,7 @@ class TestClassifier(unittest.TestCase):
             self.rules = json.load(f)["emotion_rules"]
         self.clf = CategoryClassifier(self.rules)
 
-    def test_legacy_shim_stays_identical(self):
-        self.assertIs(LegacyShimClassifier, CategoryClassifier)
+    def test_tagger_version(self):
         self.assertEqual(TAGGER_VERSION, "2.0.0")
 
     def test_quiet_modal_speech_does_not_trigger_false_gentle_whisper_and_ambiguous_scores_abstain(self):

@@ -30,6 +30,20 @@ def normalize_peak(
     return audio * effective_gain
 
 
+_METER_CACHE: Dict[int, Any] = {}
+
+
+def _get_loudness_meter(sampling_rate: int) -> Any:
+    """Return a cached pyloudnorm.Meter instance for the given sample rate."""
+    meter = _METER_CACHE.get(sampling_rate)
+    if meter is None:
+        import pyloudnorm as pyln
+
+        meter = pyln.Meter(sampling_rate)
+        _METER_CACHE[sampling_rate] = meter
+    return meter
+
+
 def normalize_loudness_ebur128(
     audio: np.ndarray,
     sampling_rate: int,
@@ -49,8 +63,7 @@ def normalize_loudness_ebur128(
         return audio
 
     try:
-        import pyloudnorm as pyln
-        meter = pyln.Meter(sampling_rate)
+        meter = _get_loudness_meter(sampling_rate)
         loudness = meter.integrated_loudness(audio)
         if np.isneginf(loudness) or np.isnan(loudness):
             return normalize_peak(audio, target_peak_db=peak_ceiling_db, max_gain_db=max_gain_db)
@@ -131,7 +144,7 @@ def compute_edge_metrics(
     Measure energy discontinuity and step jumps at slice boundaries.
     """
     edge_samples = int(sampling_rate * edge_ms / 1000.0)
-    if len(audio) < edge_samples * 2:
+    if edge_samples < 1 or len(audio) < edge_samples * 2:
         return {
             "duration_sec": round(len(audio) / sampling_rate, 3) if len(audio) > 0 else 0.0,
             "start_rms_db": -99.0,

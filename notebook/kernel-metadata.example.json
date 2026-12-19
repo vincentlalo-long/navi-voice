@@ -1,0 +1,17 @@
+{
+  "id": "<kaggle_username>/<character_id>-sbv2-finetune",
+  "title": "<Character> Style-BERT-VITS2 Finetune",
+  "code_file": "train_style_bert_vits2_kaggle.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_tpu": false,
+  "enable_internet": true,
+  "dataset_sources": [
+    "<kaggle_username>/<character_id>-sbv2-dataset"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}
