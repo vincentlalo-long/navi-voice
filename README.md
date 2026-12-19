@@ -1,32 +1,32 @@
-# Voice Dataset Miner & Segmentation Benchmarking
+# Voice Dataset Engine & Style-BERT-VITS2 Workflow
 
-An experimental engineering toolkit for speech dataset preparation, multi-algorithm audio segmentation, loudness normalization, Whisper ASR transcription, and rigorous acoustic boundary evaluation.
+A modular toolkit for preparing clean, multi-character speech datasets from long-form raw dialogue audio — covering multi-algorithm slicing, loudness normalization, hardened Whisper ASR, acoustic/ASR quality control, and **Style-BERT-VITS2 (`JP-Extra`)** export and Kaggle GPU fine-tuning.
 
 ---
 
 ## 1. Overview & Core Objectives
 
-Preparing high-quality speech datasets for Text-to-Speech (TTS) models (e.g., GPT-SoVITS, CosyVoice, VITS) from long-form raw dialogue audio presents critical challenges:
+Preparing high-quality speech datasets for Text-to-Speech (TTS) fine-tuning from long-form raw dialogue presents recurring acoustic challenges:
 - **Phoneme Clipping**: Truncating low-energy unvoiced consonants (such as `/s/`, `/sh/`, `/h/`, `/k/`) at utterance onset or offset.
 - **Gibbs Transient Clicking**: Abrupt non-zero cuts causing step jumps $|x[0]| > 0.05$, generating high-frequency clicks $O(1/f)$.
-- **Mid-sentence Over-segmentation**: Fragmenting natural sentences into incomplete sub-2s phrases during natural micro-pauses.
-- **Run-on Utterances**: Long monologues exceeding 10–12 seconds, resulting in training attention collapse or OOM errors.
+- **Mid-sentence Over-segmentation**: Fragmenting natural sentences into incomplete sub-2s phrases during micro-pauses.
+- **Run-on Utterances**: Long monologues exceeding 10–12 seconds, causing alignment instability or OOM errors during training.
 
-This project implements a modular Strategy Pattern supporting **5 distinct slicing algorithms**, pairs them with strict zero-crossing snapping, EBU R128 (-20 LUFS) or Peak normalization, and raised-cosine edge fading, and provides an end-to-end automated benchmark suite generating publication-ready comparison charts.
+The operational workflow is decoupled into two layers:
+1. **Character-agnostic data engine:** raw audio → slicing (5 Strategy Pattern algorithms) → zero-crossing snapping, Peak or EBU R128 normalization, raised-cosine fading → hardened Faster-Whisper ASR → 3-tier QC (`GOLD` / `SILVER` / `REJECT`) → Schema v2.0 `manifest.jsonl` (reusable across TTS backends).
+2. **Style-BERT-VITS2 (`JP-Extra`) export & training:** `raw/` + `esd.list` export with exact-text deduplication → compatibility validation → isolated per-character Kaggle GPU fine-tuning.
 
 ---
 
 ## 2. Documentation
 
-Two companion documents describe the design and the second pipeline phase:
-
 | Document | Scope |
 | :--- | :--- |
+| [New Character Onboarding Guide](docs/new_character_guide.md) | End-to-end guide: raw audio → profile → mining → validation → SBV2 export → Kaggle GPU training → checkpoint verification. |
+| [Notebook Quick Reference](notebook/README.md) | 3-step summary for SBV2 dataset export and Kaggle kernel setup. |
 | [Introduction](docs/introduction.pdf) | Problem statement, four-stage corpus pipeline, design principles, and related work. |
 | [Phase 2 Slicing Whitepaper](docs/slice.pdf) | Constrained interval formulation, five segmentation strategies, signal conditioning, evaluation methodology, and the full 3.42-hour benchmark. |
 | [Phase 2 Benchmark Report](reports/benchmarks/benchmark_report.md) | Full empirical multi-algorithm comparison tables, charts, CBR boundary metrics, and duration distributions. |
-
-Phases 3 and 4 will each receive their own document; the introduction defines the shared data contract they consume.
 
 ---
 
@@ -35,48 +35,44 @@ Phases 3 and 4 will each receive their own document; the introduction defines th
 ```text
 voice/
 ├── configs/
-│   ├── default_config.json        # Base pipeline configuration (thresholds, ASR settings)
+│   ├── default_config.json              # Base pipeline config (thresholds, ASR, QC gates)
 │   └── profiles/
-│       ├── profile.example.json   # Template for speaker-specific categorization
-│       └── *.json                 # Local custom profiles (e.g. my_speaker.json)
+│       ├── sbv2_character.example.json  # Minimal template for new SBV2 characters (no emotion_rules)
+│       ├── profile.example.json         # Legacy template including optional emotion_rules
+│       └── *.json                       # Local private character profiles (gitignored)
 ├── datasets/
-│   ├── raw/                       # Source raw audio files (.wav, .mp3, .flac)
-│   └── processed/                 # Separated output folders per slicer (energy/, silero/, ...)
+│   ├── raw_<character_id>/              # Source raw audio files (.wav, .mp3, .flac)
+│   ├── processed/<slicer>/<id>/         # Isolated per-character slices, manifest, metadata
+│   └── exports/                         # SBV2 exports, per-character Kaggle kernels, weights
 ├── docs/
-│   ├── introduction.pdf           # Problem statement, pipeline, and related work
-│   └── slice.pdf                  # Phase 2: slicing, conditioning, and benchmark
+│   ├── new_character_guide.md           # Generic end-to-end onboarding guide
+│   ├── introduction.pdf                 # Problem statement, pipeline, and related work
+│   └── slice.pdf                        # Phase 2: slicing, conditioning, and benchmark
 ├── modules/
-│   ├── audio/                     # [Phase 2 DSP] Normalization (Peak, EBU R128) & Fading
-│   │   ├── utils.py               # Audio statistics, edge metrics, raised-cosine fade
-│   │   └── __init__.py
-│   ├── slicers/                   # [Phase 2 Slicing] Strategy Pattern for VAD / Segmentation
-│   │   ├── base.py                # Abstract BaseSlicer interface
-│   │   ├── energy_slicer.py       # DSP Energy-based RMS slicer (zero-copy strided)
-│   │   ├── silero_slicer.py       # Neural Silero VAD slicer (LSTM recurrent network)
-│   │   ├── webrtc_slicer.py       # WebRTC VAD GMM baseline slicer (CPU realtime)
-│   │   ├── whisper_slicer.py      # Semantic word-timestamp & punctuation slicer
-│   │   ├── hybrid_slicer.py       # Two-Stage Hybrid (Whisper macro + DSP micro-refine)
-│   │   └── factory.py             # Slicer factory (get_slicer)
-│   ├── tagging/                   # [Phase 3 Enrichment] Semantic Emotion & Prosody Classifier
-│   │   ├── classifier.py          # Rule-based Emotion & prosody tagger
-│   │   └── __init__.py
-│   ├── evaluation/                # Evaluation Suite (Structured by Pipeline Phases)
-│   │   ├── slicing/               # Phase 2: Speech Slicing & Boundary Evaluation
-│   │   │   ├── boundary.py        # R-value (Räsänen 2009), non-greedy tolerance matching, CBR, EER
-│   │   │   ├── segmentation.py    # Speech coverage %, durations (mean/p95), overlap detector
-│   │   │   ├── benchmark.py       # SlicingBenchmarkSuite runner
-│   │   │   └── visualize.py       # Multi-panel PNG comparison & distribution charts
-│   │   ├── tts/                   # Phase 4: Voice Cloning & Synthesis Quality (MOS, SECS, CER)
-│   │   │   └── __init__.py
-│   │   └── __init__.py
-│   └── cuda_utils.py              # Dynamic CUDA/cuBLAS/cuDNN preloader
+│   ├── audio/                           # DSP normalization (Peak, cached EBU R128), fade, edge metrics
+│   ├── slicers/                         # Strategy Pattern slicers (energy, silero, webrtc, whisper, hybrid)
+│   ├── enrichment/                      # Hardened Whisper ASR, language profiles, text norm, QC, packager
+│   ├── tagging/                         # Pure-DSP prosody extraction & optional legacy rule-based tagger
+│   ├── evaluation/
+│   │   ├── slicing/                     # Phase 2 boundary/segmentation metrics, benchmark runner, plots
+│   │   ├── enrichment/                  # Enrichment audit metrics, report & visualization helpers
+│   │   └── tts/                         # Placeholder for downstream TTS eval (MOS, SECS, CER/WER)
+│   └── cuda_utils.py                    # Dynamic CUDA/cuBLAS/cuDNN preloader
+├── notebook/
+│   ├── export_sbv2_dataset.py           # Export clean dataset to SBV2 raw/ + esd.list (+ dedup/Kaggle metadata)
+│   ├── train_style_bert_vits2_kaggle.ipynb # Generic Kaggle GPU training notebook (JP-Extra)
+│   ├── kernel-metadata.example.json     # Generic Kaggle kernel metadata template
+│   └── README.md                        # Quick export & Kaggle training reference
 ├── reports/
-│   └── benchmarks/                # Benchmark reports (.md, .json) & PNG charts
+│   └── benchmarks/                      # Benchmark reports (.md, .json) & PNG charts
 ├── scripts/
-│   ├── voice_dataset_miner.py     # Main processing and transcription pipeline
-│   └── run_benchmark.py           # Multi-slicer benchmark runner & chart generator
+│   ├── voice_dataset_miner.py           # Main slicing, ASR, prosody, QC, and manifest pipeline
+│   ├── check_sbv2_compat.py             # Validate processed dataset or SBV2 esd.list export
+│   ├── verify_boundaries.py             # Audit slice edges for phoneme clipping / TOO_SHORT / clicks
+│   ├── run_benchmark.py                 # Multi-slicer benchmark runner & chart generator
+│   └── run_enrichment_audit.py          # Enrichment/QC audit report generator
+├── tests/                               # Unit test suite (unittest)
 ├── requirements.txt
-├── .gitignore
 └── README.md
 ```
 
@@ -94,7 +90,7 @@ voice/
 
 ---
 
-## 5. Quick Start
+## 5. Quick Start (End-to-End Multi-Character Flow)
 
 ### Environment Setup
 ```bash
@@ -103,61 +99,73 @@ source .venv/bin/activate
 uv pip install -r requirements.txt
 ```
 
-*(Note: NVIDIA CUDA runtime libraries like `cublas` and `cudnn` are automatically preloaded dynamically into global process memory on Linux, eliminating the need for manual `LD_LIBRARY_PATH` configuration).*
+*(Note: NVIDIA CUDA runtime libraries such as `cublas` and `cudnn` are dynamically preloaded on Linux, avoiding manual `LD_LIBRARY_PATH` setup.)*
+
+### 1. Create a character profile
+```bash
+cp configs/profiles/sbv2_character.example.json configs/profiles/<character_id>.json
+```
+Place raw audio files (`.wav`, `.mp3`, `.flac`) in `datasets/raw_<character_id>/` and update `speaker.name`, `speaker.file_prefix`, and `paths.raw_dir`.
+
+### 2. Run the mining pipeline
+```bash
+# Dry run (first 60 seconds)
+.venv/bin/python scripts/voice_dataset_miner.py --profile <character_id> --slicer energy --sample-seconds 60
+
+# Full run
+.venv/bin/python scripts/voice_dataset_miner.py --profile <character_id> --slicer energy
+```
+Outputs are isolated under `datasets/processed/energy/<character_id>/`.
+
+Useful alternate modes:
+```bash
+# Slicing only (skip Whisper ASR)
+.venv/bin/python scripts/voice_dataset_miner.py --profile <character_id> --slicer energy --skip-transcribe
+
+# EBU R128 loudness normalization (-20 LUFS) instead of Peak
+.venv/bin/python scripts/voice_dataset_miner.py --profile <character_id> --slicer energy --norm-method ebu_r128
+
+# Recompute QC/tags/exports on CPU from SHA-256 cached ASR (no GPU/Whisper needed)
+.venv/bin/python scripts/voice_dataset_miner.py --profile <character_id> --slicer energy --retag-only
+```
+
+### 3. Validate boundaries & SBV2 compatibility
+```bash
+.venv/bin/python scripts/verify_boundaries.py \
+  --slices-dir datasets/processed/energy/<character_id>/slices
+
+.venv/bin/python scripts/check_sbv2_compat.py \
+  --dataset-dir datasets/processed/energy \
+  --profile <character_id>
+```
+
+### 4. Export to Style-BERT-VITS2 layout (`raw/` + `esd.list`)
+```bash
+.venv/bin/python notebook/export_sbv2_dataset.py \
+  --dataset-dir datasets/processed/energy/<character_id> \
+  --output-dir datasets/exports/sbv2_<character_id> \
+  --speaker <SpeakerName> \
+  --tier gold \
+  --kaggle-dataset-id <kaggle_username>/<character_id>-sbv2-gold \
+  --zip
+
+.venv/bin/python scripts/check_sbv2_compat.py \
+  --dataset-dir datasets/exports/sbv2_<character_id>
+```
+
+### 5. Fine-tune on Kaggle GPU
+Follow [docs/new_character_guide.md](docs/new_character_guide.md#6-upload-to-kaggle--fine-tune-on-gpu) to upload the private Kaggle Dataset, copy `notebook/kernel-metadata.example.json` and `notebook/train_style_bert_vits2_kaggle.ipynb` into a dedicated folder per character, run training, and retrieve `.safetensors`, `config.json`, and `style_vectors.npy`.
 
 ---
 
-### Running Dataset Creation (`voice_dataset_miner.py`)
+## 6. Current Status & Scope
 
-Place your raw source audio files in `datasets/raw/`.
-
-**1. Full Pipeline (Slicing + Peak Normalization + Whisper ASR + Category Tagging):**
-```bash
-.venv/bin/python scripts/voice_dataset_miner.py --slicer energy
-```
-
-**2. Slicing Only (Skip Whisper ASR):**
-When you only want to extract audio slices and metadata without spending GPU time transcribing:
-```bash
-.venv/bin/python scripts/voice_dataset_miner.py --slicer energy --skip-transcribe
-```
-
-**3. Loudness Normalization Mode (EBU R128 vs Peak):**
-To normalize to broadcast-standard -20 LUFS integrated loudness (via ITU-R BS.1770-4):
-```bash
-.venv/bin/python scripts/voice_dataset_miner.py --slicer energy --norm-method ebu_r128
-```
-
-**4. Two-Stage Hybrid Slicing (Semantic Macro + DSP Micro-Refine):**
-```bash
-.venv/bin/python scripts/voice_dataset_miner.py --slicer hybrid
-```
-
-**5. Dry-run Test (Process first 60 seconds):**
-```bash
-.venv/bin/python scripts/voice_dataset_miner.py --sample-seconds 60 --slicer silero
-```
-
-Generated slices and metadata (`metadata.json`, `metadata.csv`, `dataset.list`) are stored in isolated directories under `datasets/processed/<slicer>/`. When `--profile` is used, the run is isolated further under `datasets/processed/<slicer>/<profile>/`, so two characters cannot overwrite or clean each other's slices.
-
-**6. Resume / Retag Existing Slices:**
-```bash
-.venv/bin/python scripts/voice_dataset_miner.py --slicer hybrid --skip-slicing --skip-transcribe
-```
-This reads the existing manifest instead of rebuilding it from WAV names, preserving `source_file`, source offsets, transcripts, categories and pre-normalization gain telemetry. Raw audio is not required.
-
----
-
-## 6. Pipeline Phases & Current Progress
-
-The end-to-end speech corpus construction pipeline consists of 4 decoupled, modular stages:
-
-| Phase | Description | Status | Primary Deliverables |
-| :--- | :--- | :---: | :--- |
-| **Phase 1: Ingest & Collection** | Raw audio ingest, speaker/language metadata, and format verification. | **Complete** | Continuous dialogue corpus ingest (12,301s / 3.42h). |
-| **Phase 2: Audio Slicing & Boundary Segmentation** | Multi-algorithm segmentation (`energy`, `silero`, `webrtc`, `whisper`, `hybrid`), zero-crossing snapping, raised-cosine fading, and loudness normalization. | **Complete** (hardened 2026-11-09) | 5 slicer algorithms, automated benchmark suite, [slice.pdf](docs/slice.pdf), and [benchmark_report.md](reports/benchmarks/benchmark_report.md). |
-| **Phase 3: Semantic Tagging & ASR Transcription** | Faster-Whisper ASR transcription, emotion/prosody classification, and dataset manifest export. | *In Progress* | Emotion/prosody classifier, Whisper transcription pipeline, dataset packaging. |
-| **Phase 4: Acoustic Modeling & Downstream Synthesis Evaluation** | TTS model training (GPT-SoVITS, CosyVoice, VITS) and speech quality evaluation (MOS, SECS, CER/WER, MCD). | *Planned* | Downstream evaluation module (`modules/evaluation/tts`). |
+| Stage | Status | Notes / Primary Deliverables |
+| :--- | :---: | :--- |
+| **Ingest & Slicing (Phase 1–2)** | **Complete** | 5 slicer algorithms (`energy` default), zero-crossing snapping, raised-cosine fade, Peak / cached EBU R128 normalization, 3.42 h benchmark, [slice.pdf](docs/slice.pdf). |
+| **ASR, Enrichment & QC (Phase 3)** | **Complete** | Hardened Faster-Whisper ASR, SHA-256 cache (`--retag-only`), confidence-gated `no_speech_prob` QC (`GOLD` / `SILVER` / `REJECT`), `verify_boundaries.py`, `check_sbv2_compat.py`. `emotion_rules` is optional/legacy and not required for SBV2. |
+| **SBV2 Export & Kaggle Fine-Tuning** | **Ready** | Generic `notebook/export_sbv2_dataset.py` (reads `asr_diagnostics`, exact-text dedup, generates `dataset-metadata.json`), generic notebook/metadata templates, [new_character_guide.md](docs/new_character_guide.md). |
+| **Speaker Verification & TTS Evaluation** | *Planned* | Automatic speaker-purity filtering / diarization and downstream TTS evaluation (`modules/evaluation/tts/`) are not yet implemented. |
 
 ---
 
@@ -174,25 +182,29 @@ The 5 slicing algorithms were benchmarked across 3.42 hours (12,301s) of continu
 | **`webrtc`** | 88.8% | 98.3% | 88.0% | 0.00107 | 935× faster | ⚡ **Fastest CPU baseline** (11.2% WARN, use with downstream QC) |
 
 > [!NOTE]
-> These numbers are from the hardened Phase 2.1 run (2026-11-09). The earlier Silero/WebRTC run-on rates were inflated because their VAD intervals were merged *after* padding (~1.2s effective pause); the fix merges raw intervals first, then pads. Hybrid now drops long inter-sentence silences instead of retaining them as dead clips, so coverage is lower and no longer overstates speech preservation.
+> These numbers are from the hardened Phase 2.1 run (2026-11-09). Earlier Silero/WebRTC run-on rates were inflated because VAD intervals were merged *after* padding (~1.2s effective pause); the fix merges raw intervals first, then pads. Hybrid drops long inter-sentence silences instead of retaining them as dead clips, so coverage no longer overstates speech preservation.
 
 > [!TIP]
-> **Detailed Benchmark Report & Visual Charts:**  
-> For the complete multi-dimensional empirical findings, acoustic detail charts, duration distribution histograms, and mathematical derivations:
-> - 📊 **Detailed Benchmark Report:** [reports/benchmarks/benchmark_report.md](reports/benchmarks/benchmark_report.md)
-> - 📈 **Visual Comparison Charts:** [benchmark_comparison.png](reports/benchmarks/benchmark_comparison.png), [boundary_acoustic_detail.png](reports/benchmarks/boundary_acoustic_detail.png), [duration_distribution.png](reports/benchmarks/duration_distribution.png)
-> - 📄 **Academic Whitepaper:** [docs/slice.pdf](docs/slice.pdf)
+> **Detailed Benchmark Report & Visual Charts:**
+> - **Benchmark Report:** [reports/benchmarks/benchmark_report.md](reports/benchmarks/benchmark_report.md)
+> - **Charts:** [benchmark_comparison.png](reports/benchmarks/benchmark_comparison.png), [boundary_acoustic_detail.png](reports/benchmarks/boundary_acoustic_detail.png), [duration_distribution.png](reports/benchmarks/duration_distribution.png)
+> - **Academic Whitepaper:** [docs/slice.pdf](docs/slice.pdf)
 
 ---
 
-## 8. Verification & Benchmarking Commands
+## 8. Verification, Tests & Benchmarking Commands
 
-**1. Run Multi-Algorithm Benchmark Suite:**
 ```bash
+# Run unit test suite
+.venv/bin/python -m unittest discover -s tests -p "test_*.py"
+
+# Run multi-algorithm slicing benchmark suite
 .venv/bin/python scripts/run_benchmark.py --slicers energy silero webrtc whisper hybrid
-```
 
-**2. Audit Extracted Slice Boundaries (Phoneme Clipping Check):**
-```bash
-.venv/bin/python scripts/verify_boundaries.py --slices-dir datasets/processed/energy/slices
+# Audit extracted slice boundaries
+.venv/bin/python scripts/verify_boundaries.py --slices-dir datasets/processed/energy/<character_id>/slices
+
+# Validate SBV2 readiness (processed dir) or export (esd.list + raw/)
+.venv/bin/python scripts/check_sbv2_compat.py --dataset-dir datasets/processed/energy --profile <character_id>
+.venv/bin/python scripts/check_sbv2_compat.py --dataset-dir datasets/exports/sbv2_<character_id>
 ```
