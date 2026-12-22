@@ -1,0 +1,331 @@
+"""Axis 1: Intelligibility metrics (CER_surface, CER_reading, WER, FailRate) & cached eval ASR."""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import unicodedata
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from modules.enrichment.lang_profiles import normalize_language_code
+from modules.enrichment.schema import compute_file_sha256
+
+_CER_LANGUAGES = frozenset({"ja", "zh", "ko"})
+_BRACKETED_TAG_RE = re.compile(r"(?:\[.*?\]|【.*?】|♪.*?♪|<[^>]+>)")
+_WHITESPACE_RE = re.compile(r"\s+")
+
+_PYOPENJTALK_CHECKED = False
+_PYOPENJTALK_MOD: Optional[Any] = None
+
+
+def _get_pyopenjtalk() -> Optional[Any]:
+    """Lazily import pyopenjtalk if installed."""
+    global _PYOPENJTALK_CHECKED, _PYOPENJTALK_MOD
+    if not _PYOPENJTALK_CHECKED:
+        _PYOPENJTALK_CHECKED = True
+        try:
+            import pyopenjtalk  # type: ignore[import-not-found]
+
+            _PYOPENJTALK_MOD = pyopenjtalk
+        except Exception:
+            _PYOPENJTALK_MOD = None
+    return _PYOPENJTALK_MOD
+
+
+def is_pyopenjtalk_available() -> bool:
+    """Return True when pyopenjtalk can be imported for Japanese Kanji->Kana reading."""
+    return _get_pyopenjtalk() is not None
+
+
+def levenshtein_counts(ref_tokens: Sequence[str], hyp_tokens: Sequence[str]) -> Dict[str, int]:
+    """Compute exact Levenshtein edit distance and (sub, del, ins) counts via DP."""
+    n = len(ref_tokens)
+    m = len(hyp_tokens)
+    if n == 0:
+        return {"edits": m, "substitutions": 0, "deletions": 0, "insertions": m, "ref_len": 0}
+    if m == 0:
+        return {"edits": n, "substitutions": 0, "deletions": n, "insertions": 0, "ref_len": n}
+
+    # dp[i][j] = (total_edits, substitutions, deletions, insertions)
+    dp: List[List[Tuple[int, int, int, int]]] = [
+        [(0, 0, 0, 0)] * (m + 1) for _ in range(n + 1)
+    ]
+    for i in range(1, n + 1):
+        dp[i][0] = (i, 0, i, 0)
+    for j in range(1, m + 1):
+        dp[0][j] = (j, 0, 0, j)
+
+    for i in range(1, n + 1):
+        r_tok = ref_tokens[i - 1]
+        row = dp[i]
+        prev_row = dp[i - 1]
+        for j in range(1, m + 1):
+            if r_tok == hyp_tokens[j - 1]:
+                row[j] = prev_row[j - 1]
+                continue
+            sub_e, sub_s, sub_d, sub_ins = prev_row[j - 1]
+            del_e, del_s, del_d, del_ins = prev_row[j]
+            ins_e, ins_s, ins_d, ins_ins = row[j - 1]
+
+            best = (sub_e + 1, sub_s + 1, sub_d, sub_ins)
+            cand_del = (del_e + 1, del_s, del_d + 1, del_ins)
+            cand_ins = (ins_e + 1, ins_s, ins_d, ins_ins + 1)
+            if cand_del[0] < best[0]:
+                best = cand_del
+            if cand_ins[0] < best[0]:
+                best = cand_ins
+            row[j] = best
+
+    edits, subs, dels, ins = dp[n][m]
+    return {
+        "edits": edits,
+        "substitutions": subs,
+        "deletions": dels,
+        "insertions": ins,
+        "ref_len": n,
+    }
+
+
+def _strip_eval_punctuation(text: str, keep_spaces: bool) -> str:
+    """Remove punctuation, symbols, and control characters for ASR/TTS scoring."""
+    chars: List[str] = []
+    for ch in text:
+        if ch.isspace():
+            if keep_spaces:
+                chars.append(" ")
+            continue
+        cat = unicodedata.category(ch)
+        if cat[0] in ("P", "S", "C", "Z"):
+            if keep_spaces and ch not in ("'", "’"):
+                chars.append(" ")
+            continue
+        chars.append(ch)
+    out = "".join(chars)
+    if keep_spaces:
+        out = _WHITESPACE_RE.sub(" ", out).strip()
+    return out
+
+
+def normalize_for_eval(text: str, language: str = "ja") -> str:
+    """Normalize text deterministically for CER/WER scoring."""
+    if not text:
+        return ""
+    lang = normalize_language_code(language)
+    cleaned = unicodedata.normalize("NFKC", str(text))
+    cleaned = _BRACKETED_TAG_RE.sub("", cleaned)
+
+    if lang in _CER_LANGUAGES:
+        if lang == "ja":
+            cleaned = re.sub(r"(?<!\d)[〜～~]+(?!\d)", "ー", cleaned)
+        return _strip_eval_punctuation(cleaned, keep_spaces=False)
+
+    cleaned = cleaned.lower()
+    return _strip_eval_punctuation(cleaned, keep_spaces=True)
+
+
+def _hiragana_to_katakana(text: str) -> str:
+    out: List[str] = []
+    for ch in text:
+        code = ord(ch)
+        if 0x3041 <= code <= 0x3096:
+            out.append(chr(code + 0x60))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def to_japanese_reading(text: str) -> Tuple[str, str]:
+    """Convert Japanese text to Katakana reading.
+
+    Returns ``(normalized_reading, backend_name)`` where ``backend_name`` is
+    ``'pyopenjtalk'`` when installed, else ``'hiragana_to_katakana_fallback'``.
+    """
+    norm_surface = normalize_for_eval(text, language="ja")
+    if not norm_surface:
+        return "", "pyopenjtalk" if is_pyopenjtalk_available() else "hiragana_to_katakana_fallback"
+
+    pyopenjtalk = _get_pyopenjtalk()
+    if pyopenjtalk is not None:
+        try:
+            # Preserve decimal points and word boundaries through the phonetic conversion.
+            source = unicodedata.normalize("NFKC", text)
+            source = _BRACKETED_TAG_RE.sub("", source)
+            source = re.sub(r"(?<!\d)[〜～~]+(?!\d)", "ー", source)
+            kana = pyopenjtalk.g2p(source, kana=True)
+            kana_clean = _strip_eval_punctuation(unicodedata.normalize("NFKC", str(kana)), keep_spaces=False)
+            return _hiragana_to_katakana(kana_clean), "pyopenjtalk"
+        except Exception:
+            pass
+
+    return _hiragana_to_katakana(norm_surface), "hiragana_to_katakana_fallback"
+
+
+def compute_intelligibility_metrics(
+    reference: str,
+    hypothesis: str,
+    language: str = "ja",
+    catastrophic_threshold: float = 0.50,
+) -> Dict[str, Any]:
+    """Compute surface CER/WER and (for Japanese) reading-level CER."""
+    lang = normalize_language_code(language)
+    ref_norm = normalize_for_eval(reference, language=lang)
+    hyp_norm = normalize_for_eval(hypothesis, language=lang)
+
+    char_counts = levenshtein_counts(list(ref_norm), list(hyp_norm))
+    if char_counts["ref_len"] > 0:
+        cer_surface: Optional[float] = char_counts["edits"] / char_counts["ref_len"]
+    else:
+        cer_surface = 0.0 if len(hyp_norm) == 0 else None
+
+    if lang in _CER_LANGUAGES:
+        word_counts = char_counts
+        wer: Optional[float] = cer_surface
+    else:
+        ref_words = ref_norm.split() if ref_norm else []
+        hyp_words = hyp_norm.split() if hyp_norm else []
+        word_counts = levenshtein_counts(ref_words, hyp_words)
+        wer = (
+            word_counts["edits"] / word_counts["ref_len"]
+            if word_counts["ref_len"] > 0
+            else (0.0 if len(hyp_words) == 0 else None)
+        )
+
+    cer_reading: Optional[float] = None
+    reading_edits: Optional[int] = None
+    reading_ref_len: Optional[int] = None
+    reading_backend: Optional[str] = None
+    if lang == "ja":
+        ref_read, reading_backend = to_japanese_reading(reference)
+        hyp_read, _ = to_japanese_reading(hypothesis)
+        read_counts = levenshtein_counts(list(ref_read), list(hyp_read))
+        reading_edits = read_counts["edits"]
+        reading_ref_len = read_counts["ref_len"]
+        cer_reading = (
+            read_counts["edits"] / read_counts["ref_len"]
+            if read_counts["ref_len"] > 0
+            else (0.0 if len(hyp_read) == 0 else None)
+        )
+
+    primary_err = cer_surface if lang in _CER_LANGUAGES else wer
+    catastrophic_failure = bool(
+        primary_err is not None
+        and math.isfinite(primary_err)
+        and primary_err > catastrophic_threshold
+    )
+
+    return {
+        "language": lang,
+        "ref_norm": ref_norm,
+        "hyp_norm": hyp_norm,
+        "cer_surface": round(cer_surface, 6) if cer_surface is not None else None,
+        "cer_edits": char_counts["edits"],
+        "cer_ref_len": char_counts["ref_len"],
+        "cer_reading": round(cer_reading, 6) if cer_reading is not None else None,
+        "reading_edits": reading_edits,
+        "reading_ref_len": reading_ref_len,
+        "reading_backend": reading_backend,
+        "wer": round(wer, 6) if wer is not None else None,
+        "wer_edits": word_counts["edits"],
+        "wer_ref_len": word_counts["ref_len"],
+        "catastrophic_failure": catastrophic_failure,
+    }
+
+
+class CachedEvalTranscriber:
+    """SHA-256 disk-cached ASR wrapper for reproducible TTS intelligibility evaluation."""
+
+    def __init__(
+        self,
+        model_size: str = "large-v3",
+        device: str = "cuda",
+        compute_type: str = "float16",
+        language: Optional[str] = "ja",
+        beam_size: int = 5,
+        cache_path: Optional[Path] = None,
+        transcriber: Optional[Any] = None,
+    ) -> None:
+        self.model_size = model_size
+        self.device = device
+        self.compute_type = compute_type
+        self.language = language
+        self.beam_size = beam_size
+        self.cache_path = Path(cache_path) if cache_path is not None else None
+        self._transcriber = transcriber
+        self._owns_transcriber = transcriber is None
+        self._cache: Dict[str, Dict[str, Any]] = {}
+        self._dirty = False
+
+        if self.cache_path is not None and self.cache_path.is_file():
+            try:
+                raw = json.loads(self.cache_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    self._cache = raw
+            except (OSError, json.JSONDecodeError):
+                self._cache = {}
+
+    def _ensure_transcriber(self) -> Any:
+        if self._transcriber is None:
+            from modules.enrichment.asr import HardenedWhisperTranscriber
+
+            effective_device = self.device
+            if effective_device == "cuda":
+                try:
+                    import torch
+
+                    if not torch.cuda.is_available():
+                        effective_device = "cpu"
+                except Exception:
+                    effective_device = "cpu"
+
+            self._transcriber = HardenedWhisperTranscriber(
+                model_size=self.model_size,
+                device=effective_device,
+                compute_type=self.compute_type,
+                language=self.language,
+                beam_size=self.beam_size,
+            )
+        return self._transcriber
+
+    def _cache_key(self, audio_sha256: str, lang: Optional[str]) -> str:
+        norm_lang = normalize_language_code(lang) if lang else "auto"
+        return f"{audio_sha256}:{self.model_size}:{self.compute_type}:{self.beam_size}:{norm_lang}"
+
+    def transcribe(
+        self,
+        wav_path: Path,
+        duration_sec: float = 0.0,
+        language: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Transcribe wav_path using cache when unchanged; returns asr_diagnostics dict."""
+        resolved_lang = language or self.language
+        sha = compute_file_sha256(wav_path)
+        key = self._cache_key(sha, resolved_lang)
+        cached = self._cache.get(key)
+        if isinstance(cached, dict):
+            return cached
+
+        tr = self._ensure_transcriber()
+        if self._owns_transcriber:
+            normalized = normalize_language_code(resolved_lang) if resolved_lang else "generic"
+            tr.language = None if normalized == "generic" else normalized
+        diag = tr.transcribe_file(wav_path, duration_sec=duration_sec)
+        self._cache[key] = diag
+        self._dirty = True
+        return diag
+
+    def save_cache(self) -> None:
+        if self.cache_path is None or not self._dirty:
+            return
+        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.cache_path.with_suffix(self.cache_path.suffix + ".tmp")
+        tmp.write_text(json.dumps(self._cache, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(self.cache_path)
+        self._dirty = False
+
+    def release(self) -> None:
+        self.save_cache()
+        if self._transcriber is not None and hasattr(self._transcriber, "release"):
+            self._transcriber.release()
+        self._transcriber = None

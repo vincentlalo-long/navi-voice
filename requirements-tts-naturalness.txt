@@ -1,0 +1,3 @@
+# Install after matching torchvision and torchaudio to the existing torch build.
+utmosv2 @ git+https://github.com/sarulab-speech/UTMOSv2.git@cc2700db57bb83ee13dc31ebe1b868c254e15d09
+audiobox-aesthetics==0.0.4

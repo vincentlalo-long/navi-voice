@@ -1,0 +1,6 @@
+# Install alongside requirements.txt in a PyTorch environment.
+style-bert-vits2==2.5.0
+pyopenjtalk-dict==0.3.4.dev2
+# pyopenjtalk-dict 0.3.4.dev2 imports pkg_resources.
+setuptools<81
+transformers>=4.54,<5

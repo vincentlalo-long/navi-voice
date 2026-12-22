@@ -23,6 +23,7 @@ The operational workflow is decoupled into two layers:
 | Document | Scope |
 | :--- | :--- |
 | [New Character Onboarding Guide](docs/new_character_guide.md) | End-to-end guide: raw audio → profile → mining → validation → SBV2 export → Kaggle GPU training → checkpoint verification. |
+| [TTS Benchmark](docs/tts_benchmark.md) | Held-out and authored test suites, checkpoint inference, paired A/B, and benchmark history. |
 | [Notebook Quick Reference](notebook/README.md) | 3-step summary for SBV2 dataset export and Kaggle kernel setup. |
 | [Introduction](docs/introduction.pdf) | Problem statement, four-stage corpus pipeline, design principles, and related work. |
 | [Phase 2 Slicing Whitepaper](docs/slice.pdf) | Constrained interval formulation, five segmentation strategies, signal conditioning, evaluation methodology, and the full 3.42-hour benchmark. |
@@ -56,7 +57,7 @@ voice/
 │   ├── evaluation/
 │   │   ├── slicing/                     # Phase 2 boundary/segmentation metrics, benchmark runner, plots
 │   │   ├── enrichment/                  # Enrichment audit metrics, report & visualization helpers
-│   │   └── tts/                         # Placeholder for downstream TTS eval (MOS, SECS, CER/WER)
+│   │   └── tts/                         # TTS evaluation, paired comparisons, and listening tests
 │   └── cuda_utils.py                    # Dynamic CUDA/cuBLAS/cuDNN preloader
 ├── notebook/
 │   ├── export_sbv2_dataset.py           # Export clean dataset to SBV2 raw/ + esd.list (+ dedup/Kaggle metadata)

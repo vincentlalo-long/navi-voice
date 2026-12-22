@@ -6,6 +6,7 @@
 docs/*
 !docs/*.pdf
 !docs/new_character_guide.md
+!docs/tts_benchmark.md
 datasets/
 
 # --- Audio & Media Files (Large Binaries) ---
@@ -61,6 +62,8 @@ notebook/kernel-metadata.json
 
 # --- Local Speaker Reports ---
 reports/enrichment_kurisu/
+reports/tts_suites/
+reports/tts_benchmarks/
 
 
 # --- Logs, Temp & OS Files ---
