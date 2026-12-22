@@ -66,6 +66,12 @@ class TestTextNorm(unittest.TestCase):
         self.assertEqual(canonicalize_japanese_text("承知しました。"), "承知しました。")
         self.assertEqual(canonicalize_japanese_text("♪BGM♪ [拍手]\u200b こんにちは\n世界"), "こんにちは 世界")
 
+    def test_japanese_wavedash_unification_preserves_numeric_ranges(self):
+        self.assertEqual(canonicalize_japanese_text("ねえ～"), "ねえー")
+        self.assertEqual(canonicalize_japanese_text("すご〜い～～！"), "すごーいー！")
+        self.assertEqual(canonicalize_japanese_text("10～20分くらい"), "10~20分くらい")
+        self.assertEqual(canonicalize_japanese_text("あ~もう！"), "あーもう！")
+
     def test_mora_estimation_katakana_prolonged_and_non_finite_duration(self):
         chars, morae = count_japanese_phonetic_units("ニュース")
         self.assertEqual(chars, 4)

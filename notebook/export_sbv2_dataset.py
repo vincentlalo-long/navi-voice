@@ -18,6 +18,9 @@ import json
 import os
 import shutil
 import sys
+import tempfile
+import warnings
+from uuid import uuid4
 from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -28,6 +31,7 @@ if str(VOICE_ROOT) not in sys.path:
 
 from modules.enrichment.lang_profiles import normalize_language_code
 from modules.enrichment.packager import sanitize_list_field
+from modules.enrichment.schema import compute_file_sha256
 
 _LANG_TO_SBV2 = {"ja": "JP", "en": "EN", "zh": "ZH"}
 
@@ -131,8 +135,23 @@ def export_sbv2(
     kaggle_title: Optional[str] = None,
     hardlink: bool = False,
     make_zip: bool = False,
+    overwrite: bool = False,
 ) -> Dict[str, Any]:
     """Export filtered slices from a processed dataset dir into SBV2 raw/ + esd.list."""
+    dataset_dir = dataset_dir.resolve()
+    if output_dir.is_symlink():
+        raise ValueError("Export destination cannot be a symlink")
+    output_dir = output_dir.resolve()
+    if dataset_dir.is_relative_to(output_dir) or output_dir.is_relative_to(dataset_dir):
+        raise ValueError("Dataset and export directories must be separate")
+    archive = Path(f"{output_dir}.zip")
+    if output_dir.exists() and (not output_dir.is_dir() or any(output_dir.iterdir())):
+        if not overwrite:
+            raise FileExistsError(f"{output_dir} exists. Use --overwrite to replace an export")
+        if not ((output_dir / "esd.list").is_file() and (output_dir / "raw").is_dir()):
+            raise ValueError("Refusing to replace a directory without an SBV2 export")
+    if make_zip and archive.exists() and not overwrite:
+        raise FileExistsError(f"{archive} exists. Use --overwrite to replace it")
     records = _load_records(dataset_dir)
     resolved_default_lang = _resolve_default_language(records, default_language)
     allowed_tiers = {"GOLD"} if tier == "gold" else {"GOLD", "SILVER"}
@@ -189,6 +208,7 @@ def export_sbv2(
         eligible.append(
             {
                 "wav_path": wav_path,
+                "sha256": (rec.get("provenance") or {}).get("audio_sha256"),
                 "filename": wav_path.name,
                 "speaker": speaker,
                 "sbv2_lang": sbv2_lang,
@@ -207,11 +227,52 @@ def export_sbv2(
         counts = Counter(item["delivery"] for item in eligible)
         active_styles = {s for s, c in counts.items() if c >= min_style_count}
 
-    raw_dir = output_dir / "raw"
-    if output_dir.exists():
-        shutil.rmtree(output_dir)
-    raw_dir.mkdir(parents=True, exist_ok=True)
+    # Stage on the same filesystem. Keep any previous export until all WAVs
+    # and the optional archive have been written and checked.
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output_dir.parent) as tmp:
+        staged = Path(tmp) / "export"
+        summary = _write_export(staged, eligible, active_styles, hardlink, kaggle_dataset_id, kaggle_title)
+        staged_zip = None
+        if make_zip:
+            staged_zip = Path(shutil.make_archive(str(staged), "zip", root_dir=staged))
+        backup = output_dir.with_name(f".{output_dir.name}.{uuid4().hex}.bak")
+        if output_dir.exists():
+            output_dir.rename(backup)
+        try:
+            staged.rename(output_dir)
+            if staged_zip:
+                staged_zip.replace(archive)
+        except BaseException:
+            if not staged.exists():
+                output_dir.rename(staged)
+            if backup.exists():
+                backup.rename(output_dir)
+            raise
+        if backup.exists():
+            shutil.rmtree(backup)
 
+    return {
+        **summary,
+        "skipped": dict(skipped),
+        "output_dir": str(output_dir),
+        "esd_list": str(output_dir / "esd.list"),
+        "dataset_metadata": str(output_dir / "dataset-metadata.json") if kaggle_dataset_id else None,
+        "zip_path": str(archive) if make_zip else None,
+    }
+
+
+def _write_export(
+    output_dir: Path,
+    eligible: List[Dict[str, Any]],
+    active_styles: set[str],
+    hardlink: bool,
+    kaggle_dataset_id: Optional[str],
+    kaggle_title: Optional[str],
+) -> Dict[str, Any]:
+    raw_dir = output_dir / "raw"
+    raw_dir.mkdir(parents=True)
+    unverified = 0
     esd_lines: List[str] = []
     style_counts: Counter[str] = Counter()
     total_duration = 0.0
@@ -219,6 +280,8 @@ def export_sbv2(
     for item in eligible:
         style_folder = item["delivery"] if item["delivery"] in active_styles else ""
         if style_folder:
+            if Path(style_folder).name != style_folder or style_folder == "..":
+                raise ValueError(f"Invalid style folder: {style_folder!r}")
             dest_dir = raw_dir / style_folder
             dest_dir.mkdir(parents=True, exist_ok=True)
             rel_wav = f"{style_folder}/{item['filename']}"
@@ -229,10 +292,18 @@ def export_sbv2(
             style_counts["Neutral"] += 1
 
         dest_wav = dest_dir / item["filename"]
+        if dest_wav.exists():
+            raise ValueError(f"Duplicate WAV destination: {rel_wav}")
         if hardlink:
             os.link(item["wav_path"], dest_wav)
         else:
             shutil.copy2(item["wav_path"], dest_wav)
+
+        if item["sha256"]:
+            if compute_file_sha256(dest_wav) != item["sha256"]:
+                raise ValueError(f"Audio SHA-256 mismatch: {item['filename']}")
+        else:
+            unverified += 1
 
         esd_lines.append(f"{rel_wav}|{item['speaker']}|{item['sbv2_lang']}|{item['text']}")
         total_duration += item["duration_sec"]
@@ -252,22 +323,15 @@ def export_sbv2(
         metadata_path = output_dir / "dataset-metadata.json"
         metadata_path.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    zip_path: Optional[Path] = None
-    if make_zip:
-        archive_base = str(output_dir)
-        zip_file = shutil.make_archive(archive_base, "zip", root_dir=output_dir)
-        zip_path = Path(zip_file)
+    if unverified:
+        warnings.warn(f"{unverified} legacy WAV(s) without audio_sha256 could not be verified")
 
     return {
         "exported_count": len(esd_lines),
         "total_duration_sec": round(total_duration, 2),
         "total_duration_min": round(total_duration / 60.0, 2),
         "style_counts": dict(style_counts),
-        "skipped": dict(skipped),
-        "output_dir": str(output_dir),
-        "esd_list": str(esd_path),
-        "dataset_metadata": str(metadata_path) if metadata_path else None,
-        "zip_path": str(zip_path) if zip_path else None,
+        "unverified_count": unverified,
     }
 
 
@@ -291,11 +355,12 @@ def main() -> int:
     parser.add_argument("--kaggle-title", default=None, help="Optional Kaggle dataset title")
     parser.add_argument("--hardlink", action="store_true", help="Hardlink WAVs instead of copying")
     parser.add_argument("--zip", action="store_true", help="Create a .zip archive for Kaggle upload")
+    parser.add_argument("--overwrite", action="store_true", help="Replace an existing SBV2 export and requested ZIP")
     args = parser.parse_args()
 
     summary = export_sbv2(
         args.dataset_dir.resolve(),
-        args.output_dir.resolve(),
+        args.output_dir,
         tier=args.tier,
         min_duration=args.min_duration,
         max_duration=args.max_duration,
@@ -308,6 +373,7 @@ def main() -> int:
         kaggle_title=args.kaggle_title,
         hardlink=args.hardlink,
         make_zip=args.zip,
+        overwrite=args.overwrite,
     )
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     return 0

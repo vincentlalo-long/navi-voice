@@ -115,7 +115,7 @@ Place raw audio files (`.wav`, `.mp3`, `.flac`) in `datasets/raw_<character_id>/
 # Full run
 .venv/bin/python scripts/voice_dataset_miner.py --profile <character_id> --slicer energy
 ```
-Outputs are isolated under `datasets/processed/energy/<character_id>/`.
+Dry runs write to `datasets/processed/.preview/energy/<character_id>/`. Full runs write to `datasets/processed/energy/<character_id>/`. A missing profile stops the run.
 
 Useful alternate modes:
 ```bash
@@ -152,6 +152,8 @@ Useful alternate modes:
 .venv/bin/python scripts/check_sbv2_compat.py \
   --dataset-dir datasets/exports/sbv2_<character_id>
 ```
+
+To replace an existing SBV2 export, add `--overwrite`. This replaces the entire export directory and, with `--zip`, its ZIP archive. Keep unrelated files outside that directory. Audio that differs from its recorded SHA-256 stops the export. Legacy records without a hash produce a warning and are counted in `unverified_count`.
 
 ### 5. Fine-tune on Kaggle GPU
 Follow [docs/new_character_guide.md](docs/new_character_guide.md#6-upload-to-kaggle--fine-tune-on-gpu) to upload the private Kaggle Dataset, copy `notebook/kernel-metadata.example.json` and `notebook/train_style_bert_vits2_kaggle.ipynb` into a dedicated folder per character, run training, and retrieve `.safetensors`, `config.json`, and `style_vectors.npy`.

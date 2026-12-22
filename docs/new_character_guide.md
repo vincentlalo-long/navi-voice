@@ -89,6 +89,8 @@ Update the speaker and path fields:
   --sample-seconds 60
 ```
 
+Preview files go to `datasets/processed/.preview/energy/<character_id>/`. Use a positive duration with slicing enabled.
+
 ### 3.2. Full run
 ```bash
 .venv/bin/python scripts/voice_dataset_miner.py \
@@ -142,6 +144,8 @@ Confirm `RESULT: PASS` (`errors=0`). Spot-check 10–20 random WAV slices agains
   --kaggle-dataset-id <kaggle_username>/<character_id>-sbv2-gold \
   --zip
 ```
+
+To replace an existing SBV2 export, add `--overwrite`. This replaces the entire export directory and, with `--zip`, its ZIP archive. Keep unrelated files outside that directory. Audio that differs from its recorded SHA-256 stops the export. Legacy records without a hash produce a warning and are counted in `unverified_count`.
 
 ### Validate the exported `esd.list`
 ```bash

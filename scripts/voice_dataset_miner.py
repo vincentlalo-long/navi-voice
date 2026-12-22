@@ -14,6 +14,7 @@ import argparse
 import gc
 import json
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -112,7 +113,7 @@ def resolve_config(config_arg: str, profile_arg: Optional[str], root_dir: Path) 
             profile_data = load_json_file(profile_path)
             config = merge_dicts(config, profile_data)
         else:
-            print(f"[!] Warning: Profile '{profile_arg}' not found at {profile_path}. Proceeding with base config.")
+            raise FileNotFoundError(f"Profile {profile_arg!r} not found at {profile_path}")
 
     return config
 
@@ -140,6 +141,17 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
     tmp_path = path.with_suffix(path.suffix + ".tmp")
     tmp_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     tmp_path.replace(path)
+
+
+def _atomic_write_wav(path: Path, audio: np.ndarray, sample_rate: int) -> None:
+    """Replace the directory entry so existing hardlinked exports keep their audio."""
+    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".wav", delete=False) as tmp:
+        staged = Path(tmp.name)
+    try:
+        sf.write(str(staged), audio, sample_rate, subtype="PCM_16")
+        staged.replace(path)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 _AUTO_LANGUAGE_TOKENS = frozenset({"", "auto", "unknown", "und", "generic"})
@@ -275,6 +287,15 @@ def _prepare_slice_record(
         expected_asr_model=expected_asr_model,
         expected_asr_language=expected_asr_language,
     )
+    if can_reuse_asr:
+        diag = record["asr_diagnostics"]
+        if diag.get("raw_text"):
+            lang = _resolve_record_language(record, asr_language)
+            canonical = canonicalize_text(diag["raw_text"], language=lang)
+            if canonical != diag.get("canonical_text"):
+                duration = float(diag.get("speech_duration_sec") or record.get("duration_sec") or 0.2)
+                diag["canonical_text"] = canonical
+                diag.update(compute_speaking_rates(canonical, duration, language=lang))
     record["speaker"] = speaker_name
 
     prov = record.setdefault("provenance", {})
@@ -377,6 +398,10 @@ def main():
     if args.retag_only:
         args.skip_slicing = True
 
+    if args.sample_seconds is not None:
+        if args.sample_seconds <= 0 or args.skip_slicing:
+            parser.error("--sample-seconds requires a positive duration and active slicing")
+
     # Load and resolve configuration with optional profile overlay
     config = resolve_config(args.config, args.profile, VOICE_ROOT)
 
@@ -460,6 +485,14 @@ def main():
     slicer_output_dir = output_dir / slicer_method
     if profile_tag:
         slicer_output_dir = slicer_output_dir / profile_tag
+    if args.sample_seconds:
+        slicer_output_dir = output_dir / ".preview" / slicer_output_dir.relative_to(output_dir)
+        for key in ("slices_subfolder", "metadata_json", "metadata_csv", "dataset_list"):
+            name = paths_cfg.get(key)
+            if name and not (slicer_output_dir / name).resolve().is_relative_to(slicer_output_dir):
+                raise ValueError(f"Preview path escapes output directory: {key}")
+    if not file_prefix or Path(file_prefix).name != file_prefix or any(c in file_prefix for c in "*?["):
+        raise ValueError("speaker.file_prefix must be a plain filename prefix")
     slices_dir = slicer_output_dir / slices_subfolder
     existing_meta_path = slicer_output_dir / metadata_json_name
     old_by_name = _load_existing_metadata_map(existing_meta_path)
@@ -586,7 +619,7 @@ def main():
 
                 slice_filename = f"{file_prefix}_{global_slice_idx:05d}.wav"
                 slice_path = slices_dir / slice_filename
-                sf.write(str(slice_path), norm_audio, sampling_rate, subtype="PCM_16")
+                _atomic_write_wav(slice_path, norm_audio, sampling_rate)
 
                 # Final-file telemetry (after fade + normalization) and raw
                 # boundary telemetry (before either) are different things.

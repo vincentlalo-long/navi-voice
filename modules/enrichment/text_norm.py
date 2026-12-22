@@ -24,6 +24,7 @@ _PAREN_TAG_PATTERN_CACHE: Dict[str, re.Pattern[str]] = {}
 _ELLIPSIS_PATTERN = re.compile(r"(?:。{2,}|\.{2,}|…{2,})")
 _EXCLAMATION_PATTERN = re.compile(r"[!！]+")
 _QUESTION_PATTERN = re.compile(r"[?？]+")
+_JA_WAVEDASH_PATTERN = re.compile(r"(?<!\d)[〜～~]+(?!\d)")
 _WHITESPACE_PATTERN = re.compile(r"\s+")
 _VOWEL_CLUSTER_PATTERN = re.compile(r"[aeiouyаеёиоуыэюя]+")
 
@@ -83,6 +84,10 @@ def canonicalize_text(text: str, language: str = "ja") -> str:
         normalized = _ELLIPSIS_PATTERN.sub("…", normalized)
         normalized = _EXCLAMATION_PATTERN.sub("！", normalized)
         normalized = _QUESTION_PATTERN.sub("？", normalized)
+        if profile.code == "ja":
+            # NFKC turns full-width '～' into ASCII '~'; unify Japanese prolonged wave-dashes to 'ー'
+            # while leaving numeric ranges like '10~20' untouched.
+            normalized = _JA_WAVEDASH_PATTERN.sub("ー", normalized)
     else:
         normalized = _ELLIPSIS_PATTERN.sub("...", normalized)
         normalized = _EXCLAMATION_PATTERN.sub("!", normalized)
