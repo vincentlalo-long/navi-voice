@@ -4,7 +4,6 @@ import math
 from typing import Any, Dict, List, Optional, Tuple
 
 from .lang_profiles import get_language_profile, normalize_language_code
-from .schema import resolve_effective_emotion
 from .text_norm import (
     count_phonetic_units,
     detect_boh_hallucination,
@@ -50,12 +49,16 @@ DEFAULT_GOLD_QC_CFG: Dict[str, Any] = {
     "max_duration_sec": 10.0,
     "min_avg_logprob": -0.60,
     "max_no_speech_prob": 0.40,
+    "no_speech_min_avg_logprob": -0.45,
+    "hard_max_no_speech_prob": 0.70,
     "max_compression_ratio": 2.0,
     "min_effective_cps": 2.0,
     "max_effective_cps": 15.0,
     "reference_status": "CLEAN",
     "reference_min_duration_sec": 3.5,
     "reference_max_duration_sec": 8.0,
+    "min_snr_db": None,
+    "reject_possible_bgm": False,
 }
 
 DEFAULT_SILVER_QC_CFG: Dict[str, Any] = {
@@ -68,6 +71,12 @@ DEFAULT_SILVER_QC_CFG: Dict[str, Any] = {
     "max_compression_ratio": 2.4,
     "min_effective_cps": 1.2,
     "max_effective_cps": 18.0,
+    "min_snr_db": None,
+}
+
+DEFAULT_SPEAKER_QC_CFG: Dict[str, Any] = {
+    "enforce_reject_on_mismatch": True,
+    "demote_borderline_to_silver": True,
 }
 
 _AUTO_LANGUAGE_TOKENS = frozenset({"auto", "unknown", "und"})
@@ -161,7 +170,7 @@ def _extract_section_cfg(
 
     if isinstance(candidate.get(section), dict):
         candidate = candidate[section]
-    elif any(k in candidate for k in ("asr", "gold", "silver")):
+    elif any(k in candidate for k in ("asr", "gold", "silver", "speaker")):
         # Caller passed a container without this specific section key.
         return resolved
 
@@ -379,6 +388,48 @@ def evaluate_corpus_rate_outliers(
     return bounds
 
 
+def _extract_speaker_qc_cfg(cfg: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Resolve speaker purity QC gate settings without colliding with top-level speaker metadata."""
+    resolved = dict(DEFAULT_SPEAKER_QC_CFG)
+    if not isinstance(cfg, dict):
+        return resolved
+
+    enrichment = cfg.get("enrichment") if isinstance(cfg.get("enrichment"), dict) else None
+    qc_gates = None
+    if enrichment is not None and isinstance(enrichment.get("qc_gates"), dict):
+        qc_gates = enrichment["qc_gates"]
+    elif isinstance(cfg.get("qc_gates"), dict):
+        qc_gates = cfg["qc_gates"]
+
+    explicit_section: Optional[Dict[str, Any]] = None
+    if isinstance(qc_gates, dict) and isinstance(qc_gates.get("speaker"), dict):
+        explicit_section = qc_gates["speaker"]
+    elif (
+        enrichment is None
+        and qc_gates is None
+        and isinstance(cfg.get("speaker"), dict)
+        and any(k in cfg["speaker"] for k in DEFAULT_SPEAKER_QC_CFG)
+    ):
+        explicit_section = cfg["speaker"]
+
+    if explicit_section is not None:
+        for key in DEFAULT_SPEAKER_QC_CFG:
+            if key in explicit_section and explicit_section[key] is not None:
+                resolved[key] = bool(explicit_section[key])
+        return resolved
+
+    if enrichment is None and qc_gates is None:
+        for key in DEFAULT_SPEAKER_QC_CFG:
+            if key in cfg and cfg[key] is not None and not isinstance(cfg[key], dict):
+                resolved[key] = bool(cfg[key])
+
+    sv_cfg = enrichment.get("speaker_verification") if enrichment is not None else cfg.get("speaker_verification")
+    if isinstance(sv_cfg, dict) and sv_cfg.get("enforce_reject_on_mismatch") is not None:
+        resolved["enforce_reject_on_mismatch"] = bool(sv_cfg["enforce_reject_on_mismatch"])
+
+    return resolved
+
+
 def evaluate_slice_qc(
     record: Dict[str, Any],
     cfg: Optional[Dict[str, Any]] = None,
@@ -409,6 +460,29 @@ def evaluate_slice_qc(
         DEFAULT_SILVER_QC_CFG,
         language_defaults=profile.silver_rate_defaults,
     )
+    speaker_cfg = _extract_speaker_qc_cfg(cfg)
+
+    # Optional Speaker Purity gate (ignored when speaker_purity is None or 'unknown').
+    raw_purity = record.get("speaker_purity")
+    speaker_purity = (
+        str(raw_purity).strip().lower()
+        if isinstance(raw_purity, str) and raw_purity.strip()
+        else None
+    )
+    if speaker_purity == "mismatch" and bool(speaker_cfg.get("enforce_reject_on_mismatch", True)):
+        return {
+            "tier": "REJECT",
+            "reasons": ["speaker_mismatch"],
+            "usable_for_training": False,
+            "usable_for_reference": False,
+        }
+
+    raw_snr = record.get("snr_db")
+    snr_db: Optional[float] = None
+    if raw_snr is not None:
+        parsed_snr = _safe_float(raw_snr, float("nan"))
+        if math.isfinite(parsed_snr):
+            snr_db = parsed_snr
 
     status = str(record.get("status") or "")
     duration_sec = _safe_float(record.get("duration_sec"), 0.0)
@@ -445,6 +519,12 @@ def evaluate_slice_qc(
         reject_reasons.append("compression_ratio_above_silver")
     if not (float(silver_cfg["min_effective_cps"]) <= effective_cps <= float(silver_cfg["max_effective_cps"])):
         reject_reasons.append("effective_cps_outside_silver_range")
+    if (
+        silver_cfg.get("min_snr_db") is not None
+        and snr_db is not None
+        and snr_db < float(silver_cfg["min_snr_db"])
+    ):
+        reject_reasons.append("snr_below_silver")
 
     if reject_reasons:
         deduped_reasons = list(dict.fromkeys(reject_reasons))
@@ -456,6 +536,10 @@ def evaluate_slice_qc(
         }
 
     silver_reasons: List[str] = []
+    if speaker_purity == "mismatch":
+        silver_reasons.append("speaker_mismatch")
+    elif speaker_purity == "borderline" and bool(speaker_cfg.get("demote_borderline_to_silver", True)):
+        silver_reasons.append("speaker_borderline")
     if status not in set(gold_cfg["allowed_statuses"]):
         silver_reasons.append(f"status_not_gold:{status}")
     if clipping_rate > float(gold_cfg["max_clipping_rate"]):
@@ -464,12 +548,23 @@ def evaluate_slice_qc(
         silver_reasons.append("duration_outside_gold_range")
     if avg_logprob < float(gold_cfg["min_avg_logprob"]):
         silver_reasons.append("avg_logprob_below_gold")
-    if no_speech_prob > float(gold_cfg["max_no_speech_prob"]):
+    if no_speech_prob > float(gold_cfg["hard_max_no_speech_prob"]) or (
+        no_speech_prob > float(gold_cfg["max_no_speech_prob"])
+        and avg_logprob < float(gold_cfg["no_speech_min_avg_logprob"])
+    ):
         silver_reasons.append("no_speech_prob_above_gold")
     if compression_ratio > float(gold_cfg["max_compression_ratio"]):
         silver_reasons.append("compression_ratio_above_gold")
     if not (float(gold_cfg["min_effective_cps"]) <= effective_cps <= float(gold_cfg["max_effective_cps"])):
         silver_reasons.append("effective_cps_outside_gold_range")
+    if (
+        gold_cfg.get("min_snr_db") is not None
+        and snr_db is not None
+        and snr_db < float(gold_cfg["min_snr_db"])
+    ):
+        silver_reasons.append("snr_below_gold")
+    if bool(gold_cfg.get("reject_possible_bgm", False)) and record.get("possible_bgm") is True:
+        silver_reasons.append("possible_bgm_detected")
 
     if silver_reasons:
         return {
@@ -479,13 +574,14 @@ def evaluate_slice_qc(
             "usable_for_reference": False,
         }
 
-    effective_category, _, _ = resolve_effective_emotion(record, default_label=default_label)
+    # Reference eligibility depends on acoustic/ASR cleanliness and duration only;
+    # optional/legacy emotion abstention ('Uncertain') must not block clean audio.
+    _ = default_label
     usable_for_reference = (
         status == str(gold_cfg["reference_status"])
         and float(gold_cfg["reference_min_duration_sec"])
         <= duration_sec
         <= float(gold_cfg["reference_max_duration_sec"])
-        and effective_category != "Uncertain"
     )
     return {
         "tier": "GOLD",

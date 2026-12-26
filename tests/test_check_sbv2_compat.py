@@ -1,12 +1,17 @@
+import contextlib
+import io
 import json
+import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import soundfile as sf
 
-from scripts.check_sbv2_compat import check_esd_export, check_processed_dataset, run_checks
+from scripts.check_sbv2_compat import check_esd_export, check_processed_dataset, main, run_checks
 
 
 def _write_wav(path: Path, duration: float = 3.0, sr: int = 44100, channels: int = 1) -> None:
@@ -203,6 +208,146 @@ class TestCheckSbv2Compat(unittest.TestCase):
             missing = run_checks(Path(tmp) / "does_not_exist")
             self.assertFalse(missing["passed"])
             self.assertEqual(missing["issues"][0]["code"], "DATASET_DIR_MISSING")
+
+    def test_yomi_check_valid_japanese_passes_without_yomi_warnings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dataset_dir = Path(tmp) / "dataset"
+            _write_wav(dataset_dir / "slices" / "k_00000.wav")
+            _write_wav(dataset_dir / "raw" / "k_00000.wav")
+            records = [_record("k_00000.wav", text="こんにちは、世界。")]
+            (dataset_dir / "metadata.json").write_text(
+                json.dumps(records, ensure_ascii=False), encoding="utf-8"
+            )
+            (dataset_dir / "esd.list").write_text(
+                "k_00000.wav|Speaker|JP|こんにちは、世界。\n",
+                encoding="utf-8",
+            )
+
+            proc = check_processed_dataset(dataset_dir, check_yomi=True)
+            esd = check_esd_export(dataset_dir, check_yomi=True)
+            assert esd is not None
+            for section in (proc, esd):
+                codes = _issue_codes(section)
+                self.assertEqual(section["error_count"], 0)
+                self.assertNotIn("YOMI_CONVERSION_FAILED", codes)
+                self.assertNotIn("YOMI_UNCONVERTED_KANJI", codes)
+
+    def test_yomi_check_mocked_failure_empty_and_unconverted_kanji_warnings(self):
+        def fake_g2p(text: str, kana: bool = False) -> str:
+            if "エラー" in text:
+                raise RuntimeError("boom")
+            if "空出力" in text:
+                return "   "
+            if "難読漢字" in text:
+                return "ナンドク漢字"
+            if text == "……！？":
+                return ""
+            return "コンニチワ"
+
+        fake_mod = types.SimpleNamespace(g2p=fake_g2p)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            sys.modules, {"pyopenjtalk": fake_mod}
+        ):
+            dataset_dir = Path(tmp) / "dataset"
+            _write_wav(dataset_dir / "slices" / "a.wav")
+            records = [
+                _record("a.wav", id=0, text="こんにちは。"),
+                _record("a.wav", id=1, text="エラーになる文"),
+                _record("a.wav", id=2, text="空出力になる文"),
+                _record("a.wav", id=3, text="難読漢字テスト"),
+                _record("a.wav", id=4, text="……！？"),
+                _record(
+                    "a.wav",
+                    id=5,
+                    text="English only",
+                    asr_diagnostics={"canonical_text": "English only", "language": "en"},
+                ),
+            ]
+            (dataset_dir / "metadata.json").write_text(
+                json.dumps(records, ensure_ascii=False), encoding="utf-8"
+            )
+
+            section = check_processed_dataset(dataset_dir, check_yomi=True)
+            by_code = {issue["code"]: issue for issue in section["issues"]}
+            self.assertEqual(section["error_count"], 0)
+            self.assertIn("YOMI_CONVERSION_FAILED", by_code)
+            self.assertEqual(by_code["YOMI_CONVERSION_FAILED"]["level"], "warning")
+            self.assertEqual(by_code["YOMI_CONVERSION_FAILED"]["count"], 2)
+            self.assertIn("YOMI_UNCONVERTED_KANJI", by_code)
+            self.assertEqual(by_code["YOMI_UNCONVERTED_KANJI"]["level"], "warning")
+            self.assertEqual(by_code["YOMI_UNCONVERTED_KANJI"]["count"], 1)
+
+    def test_yomi_check_missing_pyopenjtalk_degrades_gracefully_with_exit_zero(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            sys.modules, {"pyopenjtalk": None}
+        ):
+            dataset_dir = Path(tmp) / "dataset"
+            _write_wav(dataset_dir / "slices" / "k_00000.wav")
+            (dataset_dir / "metadata.json").write_text(
+                json.dumps([_record("k_00000.wav")], ensure_ascii=False), encoding="utf-8"
+            )
+
+            report = run_checks(dataset_dir, check_yomi=True)
+            self.assertTrue(report["passed"])
+            self.assertEqual(report["error_count"], 0)
+            by_code = {issue["code"]: issue for issue in report["processed"]["issues"]}
+            self.assertIn("YOMI_CHECK_SKIPPED", by_code)
+            self.assertEqual(by_code["YOMI_CHECK_SKIPPED"]["level"], "info")
+            self.assertEqual(by_code["YOMI_CHECK_SKIPPED"]["count"], 1)
+
+            with mock.patch.object(
+                sys, "argv", ["check_sbv2_compat.py", "--dataset-dir", str(dataset_dir), "--check-yomi"]
+            ), contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx:
+                    main()
+            self.assertEqual(ctx.exception.code, 0)
+
+    def test_yomi_check_cjk_extension_a_and_b_on_esd_export(self):
+        def fake_g2p(text: str, kana: bool = False) -> str:
+            if "𠮟" in text:
+                return "テスト𠮟ル"
+            if "㐀" in text:
+                return "テスト㐀"
+            return "コンニチワ"
+
+        fake_mod = types.SimpleNamespace(g2p=fake_g2p)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(
+            sys.modules, {"pyopenjtalk": fake_mod}
+        ):
+            export_dir = Path(tmp) / "export_ext"
+            _write_wav(export_dir / "raw" / "a.wav")
+            _write_wav(export_dir / "raw" / "b.wav")
+            _write_wav(export_dir / "raw" / "c.wav")
+            (export_dir / "esd.list").write_text(
+                "a.wav|Speaker|JP|𠮟るテスト\n"
+                "b.wav|Speaker|JP|㐀テスト\n"
+                "c.wav|Speaker|JP|こんにちは。\n",
+                encoding="utf-8",
+            )
+
+            section = check_esd_export(export_dir, check_yomi=True)
+            assert section is not None
+            by_code = {issue["code"]: issue for issue in section["issues"]}
+            self.assertEqual(section["error_count"], 0)
+            self.assertIn("YOMI_UNCONVERTED_KANJI", by_code)
+            self.assertEqual(by_code["YOMI_UNCONVERTED_KANJI"]["level"], "warning")
+            self.assertEqual(by_code["YOMI_UNCONVERTED_KANJI"]["count"], 2)
+
+    def test_run_checks_pure_esd_export_dir_passes_with_processed_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            export_dir = Path(tmp) / "sbv2_export_only"
+            _write_wav(export_dir / "raw" / "a.wav")
+            _write_wav(export_dir / "raw" / "b.wav")
+            (export_dir / "esd.list").write_text(
+                "a.wav|Speaker|JP|こんにちは。\nb.wav|Speaker|JP|元気ですか？\n",
+                encoding="utf-8",
+            )
+
+            report = run_checks(export_dir)
+            self.assertTrue(report["passed"])
+            self.assertIsNone(report["processed"])
+            self.assertIsNotNone(report["esd_export"])
+            self.assertEqual(report["error_count"], 0)
 
 
 if __name__ == "__main__":

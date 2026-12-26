@@ -95,6 +95,15 @@ def _resolve_model_utterance(
     return None, meta
 
 
+def _row_has_clipping(row: Dict[str, Any]) -> bool:
+    """Return True when a benchmark row exhibits true digital clipping (with legacy fallback)."""
+    has_clipping = row.get("has_clipping")
+    if isinstance(has_clipping, bool):
+        return has_clipping
+    rate = row.get("clipping_rate")
+    return isinstance(rate, (int, float)) and not isinstance(rate, bool) and rate >= 0.001
+
+
 def _aggregate_item_rows(
     rows: List[Dict[str, Any]],
     *,
@@ -125,10 +134,8 @@ def _aggregate_item_rows(
 
     clean_boundary_count = sum(1 for r in present if r.get("clean_boundary") is True)
     clean_boundary_pct = round(100.0 * clean_boundary_count / n_present, 2) if n_present else None
-    clipping_nonzero_count = sum(
-        1 for r in present if isinstance(r.get("clipping_rate"), (int, float)) and r["clipping_rate"] > 0.0
-    )
-    clipping_pct = round(100.0 * clipping_nonzero_count / n_present, 2) if n_present else None
+    clipping_count = sum(1 for r in present if _row_has_clipping(r))
+    clipping_pct = round(100.0 * clipping_count / n_present, 2) if n_present else None
 
     rtfs: List[Optional[float]] = []
     ttfas: List[Optional[float]] = []

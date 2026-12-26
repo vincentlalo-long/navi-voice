@@ -42,6 +42,17 @@ _CSV_FIELDNAMES: List[str] = [
     "raw_rms_db",
     "raw_peak_db",
     "applied_gain_db",
+    "normalization_method",
+    "source_group_gain_db",
+    "peak_limiter_trim_db",
+    "noise_floor_db",
+    "speech_rms_db",
+    "snr_db",
+    "possible_bgm",
+    "snr_measured_on",
+    "speaker_similarity",
+    "speaker_margin",
+    "speaker_purity",
     "text",
     "chars_per_sec",
     "category",
@@ -363,6 +374,11 @@ def select_reference_prompts(
         if not isinstance(qc, dict) or qc.get("usable_for_reference") is not True:
             continue
 
+        raw_purity = rec.get("speaker_purity")
+        speaker_purity = str(raw_purity).strip().lower() if isinstance(raw_purity, str) else ""
+        if speaker_purity in ("mismatch", "borderline"):
+            continue
+
         eff_cat, eff_delivery, human_verified = resolve_effective_emotion(
             rec,
             default_label=default_label,
@@ -378,7 +394,21 @@ def select_reference_prompts(
         avg_logprob = _safe_float(asr_diag.get("avg_logprob"), -99.0)
         confidence = _safe_float(auto_tags.get("confidence"), 0.0)
         duration_sec = _safe_float(rec.get("duration_sec"), 0.0)
-        numeric_score = round(avg_logprob, 4) + 0.5 * confidence - 0.08 * abs(duration_sec - target_dur)
+        spk_bonus = 0.0
+        raw_spk_sim = rec.get("speaker_similarity")
+        if raw_spk_sim is not None:
+            try:
+                sim_val = float(raw_spk_sim)
+                if math.isfinite(sim_val):
+                    spk_bonus = 0.1 * sim_val
+            except (TypeError, ValueError):
+                pass
+        numeric_score = (
+            round(avg_logprob, 4)
+            + 0.5 * confidence
+            - 0.08 * abs(duration_sec - target_dur)
+            + spk_bonus
+        )
 
         prev_fn, next_fn = neighbors.get(id(rec), (None, None))
         candidate_obj: Dict[str, Any] = {
@@ -511,6 +541,17 @@ def _flatten_record_for_csv(
         "raw_rms_db": record.get("raw_rms_db"),
         "raw_peak_db": record.get("raw_peak_db"),
         "applied_gain_db": record.get("applied_gain_db"),
+        "normalization_method": record.get("normalization_method"),
+        "source_group_gain_db": record.get("source_group_gain_db"),
+        "peak_limiter_trim_db": record.get("peak_limiter_trim_db"),
+        "noise_floor_db": record.get("noise_floor_db"),
+        "speech_rms_db": record.get("speech_rms_db"),
+        "snr_db": record.get("snr_db"),
+        "possible_bgm": record.get("possible_bgm"),
+        "snr_measured_on": record.get("snr_measured_on"),
+        "speaker_similarity": record.get("speaker_similarity"),
+        "speaker_margin": record.get("speaker_margin"),
+        "speaker_purity": record.get("speaker_purity"),
         "text": record.get("text"),
         "chars_per_sec": record.get("chars_per_sec"),
         "category": record.get("category"),

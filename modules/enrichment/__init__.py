@@ -32,6 +32,11 @@ from .schema import (
     merge_cached_record,
     resolve_effective_emotion,
 )
+from .speaker_verify import (
+    DEFAULT_SPEAKER_VERIFY_CFG,
+    SpeakerPurityVerifier,
+    unknown_speaker_result,
+)
 from .text_norm import (
     DEFAULT_BOH_SUBSTRINGS,
     canonicalize_japanese_text,
@@ -46,11 +51,13 @@ from .text_norm import (
 __all__ = [
     "COMMON_BOH_SUBSTRINGS",
     "DEFAULT_BOH_SUBSTRINGS",
+    "DEFAULT_SPEAKER_VERIFY_CFG",
     "ISO_LANGUAGE_LABELS",
     "LANGUAGE_PROFILES",
     "LanguageProfile",
     "SCHEMA_VERSION",
     "HardenedWhisperTranscriber",
+    "SpeakerPurityVerifier",
     "apply_human_curation_file",
     "build_leakage_safe_splits",
     "canonicalize_japanese_text",
@@ -76,4 +83,5 @@ __all__ = [
     "resolve_effective_emotion",
     "sanitize_list_field",
     "select_reference_prompts",
+    "unknown_speaker_result",
 ]

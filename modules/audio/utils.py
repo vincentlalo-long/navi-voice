@@ -4,7 +4,7 @@ Provides peak normalization, EBU R128 integrated loudness normalization,
 raised-cosine boundary fading, and acoustic boundary quality metrics.
 """
 
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 import numpy as np
 
 
@@ -81,6 +81,126 @@ def normalize_loudness_ebur128(
     except (ValueError, ZeroDivisionError):
         # EBU R128 gating requires at least ~400ms; short slices fall back to peak.
         return normalize_peak(audio, target_peak_db=peak_ceiling_db, max_gain_db=max_gain_db)
+
+
+def measure_group_loudness_ebur128(
+    chunks: Sequence[np.ndarray], sampling_rate: int
+) -> Optional[float]:
+    """
+    Measure integrated EBU R128 loudness across speech chunks from the same source.
+    Concatenates non-empty finite chunks so long inter-sentence silences do not
+    bias ITU-R BS.1770 gating.
+
+    Returns:
+        Integrated loudness in LUFS, or None if the concatenated audio is empty,
+        silent, shorter than 400ms, or cannot be measured.
+    """
+    if sampling_rate <= 0 or not chunks:
+        return None
+
+    valid_views = []
+    total_len = 0
+    for chunk in chunks:
+        if chunk is None:
+            continue
+        arr = np.asarray(chunk)
+        if arr.ndim == 0 or arr.size == 0:
+            continue
+        if arr.ndim == 2 and arr.shape[1] == 1:
+            arr = arr.reshape(-1)
+        elif arr.ndim != 1:
+            continue
+        if not np.all(np.isfinite(arr)):
+            continue
+        valid_views.append(arr)
+        total_len += arr.shape[0]
+
+    if total_len == 0 or total_len / float(sampling_rate) < 0.4:
+        return None
+
+    combined = np.empty(total_len, dtype=np.float32)
+    offset = 0
+    for arr in valid_views:
+        n = arr.shape[0]
+        combined[offset : offset + n] = arr
+        offset += n
+
+    if float(np.max(np.abs(combined))) <= 1e-6:
+        return None
+
+    try:
+        meter = _get_loudness_meter(sampling_rate)
+        loudness = float(meter.integrated_loudness(combined))
+        if not np.isfinite(loudness):
+            return None
+        return loudness
+    except ImportError:
+        print(
+            "[!] Warning: 'pyloudnorm' is not installed. "
+            "Cannot measure group loudness; falling back to 0 dB gain."
+        )
+        return None
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
+def compute_group_ebur128_gain(
+    chunks: Sequence[np.ndarray],
+    sampling_rate: int,
+    target_lufs: float = -23.0,
+    max_gain_db: float = 18.0,
+) -> Tuple[float, Optional[float]]:
+    """
+    Compute a uniform group loudness gain (dB) to align a source's speech chunks
+    to target_lufs while clamping gain to [-abs(max_gain_db), +abs(max_gain_db)].
+
+    Returns:
+        (group_gain_db, measured_lufs). Falls back to (0.0, None) if loudness
+        cannot be measured.
+    """
+    measured_lufs = measure_group_loudness_ebur128(chunks, sampling_rate)
+    if measured_lufs is None:
+        return 0.0, None
+
+    limit = abs(float(max_gain_db))
+    raw_gain_db = float(target_lufs) - measured_lufs
+    group_gain_db = float(np.clip(raw_gain_db, -limit, limit))
+    return group_gain_db, measured_lufs
+
+
+def apply_group_gain_with_ceiling(
+    audio: np.ndarray,
+    gain_db: float,
+    peak_ceiling_db: float = -1.0,
+) -> Tuple[np.ndarray, float]:
+    """
+    Apply a uniform source-level gain (dB) to a single audio slice while limiting
+    only this slice if its peak exceeds peak_ceiling_db.
+
+    Preserves relative dynamic range between quiet (whisper) and loud (shout)
+    slices from the same source.
+
+    Returns:
+        (processed_audio, peak_limiter_trim_db) where peak_limiter_trim_db is a
+        negative (or 0.0) dB float rounded to 2 decimals.
+    """
+    if len(audio) == 0:
+        return audio, 0.0
+
+    effective_gain_db = float(gain_db) if np.isfinite(gain_db) else 0.0
+    scaled = audio * (10.0 ** (effective_gain_db / 20.0))
+
+    peak = float(np.max(np.abs(scaled)))
+    ceiling = 10.0 ** (peak_ceiling_db / 20.0)
+    if np.isfinite(peak) and peak > ceiling and peak > 0.0 and ceiling > 0.0:
+        trim_ratio = ceiling / peak
+        trimmed = scaled * trim_ratio
+        trim_db = round(float(20.0 * np.log10(trim_ratio)), 2)
+        if trim_db == 0.0:
+            trim_db = 0.0
+        return trimmed, trim_db
+
+    return scaled, 0.0
 
 
 def apply_raised_cosine_fade(

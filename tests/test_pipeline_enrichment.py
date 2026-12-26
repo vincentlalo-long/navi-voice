@@ -766,6 +766,524 @@ class TestPipelineEnrichmentCLI(unittest.TestCase):
             self.assertEqual(meta_path.read_bytes(), original_meta_bytes)
             self.assertFalse((tmp / "energy" / "dataset.list").exists())
 
+    def test_miner_group_ebu_r128_snr_and_speaker_verify_end_to_end(self):
+        import scripts.voice_dataset_miner as miner
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            raw_dir = tmp / "raw"
+            out_dir = tmp / "processed"
+            raw_dir.mkdir(parents=True)
+
+            sr = 44100
+            sil_edge = np.zeros(int(sr * 0.5), dtype=np.float32)
+            sil_gap = np.zeros(int(sr * 0.8), dtype=np.float32)
+            t_seg = np.linspace(0, 2.6, int(sr * 2.6), endpoint=False, dtype=np.float32)
+            # Modulated tones with quiet/loud dynamic range so SNR and group loudness are well-defined
+            env = np.where((t_seg % 0.6) < 0.45, 1.0, 0.02).astype(np.float32)
+            seg_quiet = (0.08 * env * np.sin(2 * np.pi * 240.0 * t_seg)).astype(np.float32)
+            seg_loud = (0.32 * env * np.sin(2 * np.pi * 290.0 * t_seg)).astype(np.float32)
+            raw_wave = np.concatenate([sil_edge, seg_quiet, sil_gap, seg_loud, sil_edge])
+            sf.write(str(raw_dir / "source_dynamic.wav"), raw_wave, sr, subtype="PCM_16")
+
+            ref_wav = tmp / "target_ref.wav"
+            sf.write(str(ref_wav), seg_quiet, sr, subtype="PCM_16")
+
+            cfg_path = tmp / "group_norm_config.json"
+            cfg_data = json.loads((REPO_ROOT / "configs" / "default_config.json").read_text(encoding="utf-8"))
+            cfg_data["paths"]["raw_dir"] = str(raw_dir)
+            cfg_data["paths"]["output_dir"] = str(out_dir)
+            cfg_data["speaker"]["name"] = "Kurisu"
+            cfg_data["speaker"]["language"] = "JA"
+            cfg_path.write_text(json.dumps(cfg_data), encoding="utf-8")
+
+            # 1. Subprocess CLI run with --norm-method group_ebu_r128 and --skip-transcribe
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "scripts" / "voice_dataset_miner.py"),
+                    "--config", str(cfg_path),
+                    "--slicer", "energy",
+                    "--norm-method", "group_ebu_r128",
+                    "--skip-transcribe",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr + proc.stdout)
+
+            meta_path = out_dir / "energy" / "metadata.json"
+            csv_path = out_dir / "energy" / "metadata.csv"
+            records = json.loads(meta_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(records), 2)
+            for rec in records:
+                self.assertEqual(rec["normalization_method"], "group_ebu_r128")
+                self.assertIsNotNone(rec["source_group_gain_db"])
+                self.assertIsInstance(rec["peak_limiter_trim_db"], (int, float))
+                self.assertIsNotNone(rec["noise_floor_db"])
+                self.assertIsNotNone(rec["speech_rms_db"])
+                self.assertIsNotNone(rec["snr_db"])
+                self.assertIsInstance(rec["possible_bgm"], bool)
+                self.assertEqual(rec["snr_measured_on"], "raw_chunk")
+                self.assertEqual(rec["speaker_purity"], "unknown")
+                self.assertIsNone(rec["speaker_similarity"])
+                self.assertIsNone(rec["speaker_margin"])
+            # Both slices come from the same source so they share source_group_gain_db
+            self.assertEqual(records[0]["source_group_gain_db"], records[1]["source_group_gain_db"])
+
+            with csv_path.open("r", encoding="utf-8", newline="") as handle:
+                rows = list(csv.DictReader(handle))
+            self.assertEqual(len(rows), 2)
+            for col in (
+                "normalization_method",
+                "source_group_gain_db",
+                "peak_limiter_trim_db",
+                "noise_floor_db",
+                "speech_rms_db",
+                "snr_db",
+                "possible_bgm",
+                "snr_measured_on",
+                "speaker_similarity",
+                "speaker_margin",
+                "speaker_purity",
+            ):
+                self.assertIn(col, rows[0])
+            self.assertEqual(rows[0]["normalization_method"], "group_ebu_r128")
+            self.assertEqual(rows[0]["snr_measured_on"], "raw_chunk")
+            self.assertEqual(rows[0]["speaker_purity"], "unknown")
+
+            # 2. Full enrichment run with mocked SpeakerPurityVerifier + FakeTranscriber
+            #    verifying skip_asr_on_mismatch, REJECT (speaker_mismatch), and manifest.jsonl fields.
+            sv_events = {"saved": 0, "released": 0, "transcribed": []}
+
+            class FakeVerifier:
+                def __init__(self, cfg=None, cache_dir=None, embedder_fn=None):
+                    self.unavailable_reason = None
+
+                def resolve_reference_centroid(self, ref_paths, neg_paths=None, *, retag_only=False):
+                    return len(ref_paths) > 0
+
+                def verify_slice(self, wav_path, audio_sha256=None, *, retag_only=False):
+                    if Path(wav_path).name == "audio_00000.wav":
+                        return {
+                            "speaker_similarity": 0.91,
+                            "speaker_margin": 0.42,
+                            "speaker_purity": "match",
+                            "speaker_verify_cached": False,
+                        }
+                    return {
+                        "speaker_similarity": 0.22,
+                        "speaker_margin": -0.15,
+                        "speaker_purity": "mismatch",
+                        "speaker_verify_cached": False,
+                    }
+
+                def save_cache(self):
+                    sv_events["saved"] += 1
+
+                def release(self):
+                    sv_events["released"] += 1
+
+            class FakeTranscriber:
+                def __init__(self, model_size, device, compute_type, language="ja", beam_size=5):
+                    pass
+
+                def transcribe_file(self, audio_path: Path, duration_sec: float):
+                    sv_events["transcribed"].append(audio_path.name)
+                    text = "理論的にはその仮説が正しいわ。"
+                    return {
+                        "raw_text": text,
+                        "canonical_text": text,
+                        "avg_logprob": -0.20,
+                        "no_speech_prob": 0.02,
+                        "compression_ratio": 1.10,
+                        "mean_word_prob": 0.92,
+                        "speech_duration_sec": max(0.2, duration_sec - 0.3),
+                        "clean_char_count": len(text),
+                        "estimated_mora_count": float(len(text)),
+                        "effective_cps": 4.0,
+                        "effective_mora_rate": 4.5,
+                        "hallucination_flags": [],
+                    }
+
+                def release(self):
+                    pass
+
+            with mock.patch.object(miner, "SpeakerPurityVerifier", FakeVerifier), mock.patch.object(
+                miner, "HardenedWhisperTranscriber", FakeTranscriber
+            ):
+                with mock.patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "voice_dataset_miner.py",
+                        "--config", str(cfg_path),
+                        "--slicer", "energy",
+                        "--device", "cpu",
+                        "--skip-slicing",
+                        "--speaker-verify",
+                        "--speaker-ref", str(ref_wav),
+                    ],
+                ):
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        miner.main()
+
+            self.assertEqual(sv_events["saved"], 1)
+            self.assertEqual(sv_events["released"], 1)
+            # Only audio_00000.wav (match) should be transcribed; audio_00001.wav (mismatch) skipped
+            self.assertEqual(sv_events["transcribed"], ["audio_00000.wav"])
+
+            final_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            self.assertEqual(final_meta[0]["qc"]["tier"], "GOLD")
+            self.assertEqual(final_meta[0]["speaker_purity"], "match")
+            self.assertEqual(final_meta[0]["speaker_similarity"], 0.91)
+            self.assertEqual(final_meta[0]["snr_measured_on"], "raw_chunk")
+            self.assertEqual(final_meta[0]["normalization_method"], "group_ebu_r128")
+
+            self.assertEqual(final_meta[1]["qc"]["tier"], "REJECT")
+            self.assertEqual(final_meta[1]["qc"]["reasons"], ["speaker_mismatch"])
+            self.assertEqual(final_meta[1]["speaker_purity"], "mismatch")
+
+            manifest_lines = (out_dir / "energy" / "manifest.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(manifest_lines), 1)
+            manifest_entry = json.loads(manifest_lines[0])
+            self.assertEqual(manifest_entry["normalization_method"], "group_ebu_r128")
+            self.assertIsNotNone(manifest_entry["source_group_gain_db"])
+            self.assertIsNotNone(manifest_entry["snr_db"])
+            self.assertEqual(manifest_entry["snr_measured_on"], "raw_chunk")
+            self.assertEqual(manifest_entry["speaker_purity"], "match")
+            self.assertEqual(manifest_entry["speaker_similarity"], 0.91)
+            self.assertEqual(manifest_entry["speaker_margin"], 0.42)
+
+    def test_skip_transcribe_with_speaker_verify_does_not_bypass_retag_only_guard(self):
+        import scripts.voice_dataset_miner as miner
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            out_dir = tmp / "processed"
+            slices_dir = out_dir / "energy" / "slices"
+            slices_dir.mkdir(parents=True)
+
+            wav0 = slices_dir / "audio_00000.wav"
+            wav1 = slices_dir / "audio_00001.wav"
+            _write_synthetic_wav(wav0, 230.0)
+            _write_synthetic_wav(wav1, 290.0)
+            ref_wav = tmp / "ref.wav"
+            _write_synthetic_wav(ref_wav, 230.0)
+
+            cfg_path = tmp / "cfg.json"
+            cfg_data = json.loads((REPO_ROOT / "configs" / "default_config.json").read_text(encoding="utf-8"))
+            cfg_data["paths"]["output_dir"] = str(out_dir)
+            cfg_path.write_text(json.dumps(cfg_data), encoding="utf-8")
+
+            class FakeVerifier:
+                def __init__(self, cfg=None, cache_dir=None, embedder_fn=None):
+                    self.unavailable_reason = None
+
+                def resolve_reference_centroid(self, ref_paths, neg_paths=None, *, retag_only=False):
+                    return True
+
+                def verify_slice(self, wav_path, audio_sha256=None, *, retag_only=False):
+                    purity = "match" if Path(wav_path).name == "audio_00000.wav" else "mismatch"
+                    return {
+                        "speaker_similarity": 0.90 if purity == "match" else 0.20,
+                        "speaker_margin": None,
+                        "speaker_purity": purity,
+                        "speaker_verify_cached": False,
+                    }
+
+                def save_cache(self):
+                    pass
+
+                def release(self):
+                    pass
+
+            with mock.patch.object(miner, "SpeakerPurityVerifier", FakeVerifier):
+                with mock.patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "voice_dataset_miner.py",
+                        "--config", str(cfg_path),
+                        "--slicer", "energy",
+                        "--device", "cpu",
+                        "--skip-slicing",
+                        "--skip-transcribe",
+                        "--speaker-verify",
+                        "--speaker-ref", str(ref_wav),
+                    ],
+                ):
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        miner.main()
+
+            meta_path = out_dir / "energy" / "metadata.json"
+            records = json.loads(meta_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(records), 2)
+            # Mismatch slice must NOT receive an empty asr_diagnostics block under --skip-transcribe
+            for rec in records:
+                self.assertNotIn("asr_diagnostics", rec)
+                self.assertEqual(rec["qc"]["tier"], "PENDING_ASR")
+
+            # Subsequent --retag-only must STILL refuse with exit code != 0
+            proc_retag = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "scripts" / "voice_dataset_miner.py"),
+                    "--config", str(cfg_path),
+                    "--slicer", "energy",
+                    "--retag-only",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc_retag.returncode, 0)
+
+            # Even if an empty asr_diagnostics placeholder exists without asr_model/text, --retag-only must refuse
+            records[1]["asr_diagnostics"] = {"raw_text": "", "canonical_text": ""}
+            records[1].setdefault("provenance", {})["asr_model"] = None
+            meta_path.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
+            proc_retag2 = subprocess.run(
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "scripts" / "voice_dataset_miner.py"),
+                    "--config", str(cfg_path),
+                    "--slicer", "energy",
+                    "--retag-only",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(proc_retag2.returncode, 0)
+
+    def test_enforce_reject_on_mismatch_false_runs_asr_and_demotes_to_silver(self):
+        import scripts.voice_dataset_miner as miner
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            out_dir = tmp / "processed"
+            slices_dir = out_dir / "energy" / "slices"
+            slices_dir.mkdir(parents=True)
+
+            wav0 = slices_dir / "audio_00000.wav"
+            wav1 = slices_dir / "audio_00001.wav"
+            _write_synthetic_wav(wav0, 230.0)
+            _write_synthetic_wav(wav1, 290.0)
+            ref_wav = tmp / "ref.wav"
+            _write_synthetic_wav(ref_wav, 230.0)
+
+            cfg_path = tmp / "soft_mismatch_cfg.json"
+            cfg_data = json.loads((REPO_ROOT / "configs" / "default_config.json").read_text(encoding="utf-8"))
+            cfg_data["paths"]["output_dir"] = str(out_dir)
+            cfg_data["enrichment"]["qc_gates"]["speaker"]["enforce_reject_on_mismatch"] = False
+            # Explicitly confirm skip_asr_on_mismatch remains True by default
+            self.assertTrue(cfg_data["enrichment"]["speaker_verification"]["skip_asr_on_mismatch"])
+            cfg_path.write_text(json.dumps(cfg_data), encoding="utf-8")
+
+            transcribed = []
+
+            class FakeVerifier:
+                def __init__(self, cfg=None, cache_dir=None, embedder_fn=None):
+                    self.unavailable_reason = None
+
+                def resolve_reference_centroid(self, ref_paths, neg_paths=None, *, retag_only=False):
+                    return True
+
+                def verify_slice(self, wav_path, audio_sha256=None, *, retag_only=False):
+                    purity = "match" if Path(wav_path).name == "audio_00000.wav" else "mismatch"
+                    return {
+                        "speaker_similarity": 0.90 if purity == "match" else 0.25,
+                        "speaker_margin": None,
+                        "speaker_purity": purity,
+                        "speaker_verify_cached": False,
+                    }
+
+                def save_cache(self):
+                    pass
+
+                def release(self):
+                    pass
+
+            class FakeTranscriber:
+                def __init__(self, model_size, device, compute_type, language="ja", beam_size=5):
+                    pass
+
+                def transcribe_file(self, audio_path: Path, duration_sec: float):
+                    transcribed.append(audio_path.name)
+                    text = "理論的には可能よ。"
+                    return {
+                        "raw_text": text,
+                        "canonical_text": text,
+                        "avg_logprob": -0.20,
+                        "no_speech_prob": 0.02,
+                        "compression_ratio": 1.10,
+                        "mean_word_prob": 0.92,
+                        "speech_duration_sec": max(0.2, duration_sec - 0.3),
+                        "clean_char_count": len(text),
+                        "estimated_mora_count": float(len(text)),
+                        "effective_cps": 4.0,
+                        "effective_mora_rate": 4.5,
+                        "hallucination_flags": [],
+                    }
+
+                def release(self):
+                    pass
+
+            with mock.patch.object(miner, "SpeakerPurityVerifier", FakeVerifier), mock.patch.object(
+                miner, "HardenedWhisperTranscriber", FakeTranscriber
+            ):
+                with mock.patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "voice_dataset_miner.py",
+                        "--config", str(cfg_path),
+                        "--slicer", "energy",
+                        "--device", "cpu",
+                        "--skip-slicing",
+                        "--speaker-verify",
+                        "--speaker-ref", str(ref_wav),
+                    ],
+                ):
+                    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                        miner.main()
+
+            self.assertEqual(transcribed, ["audio_00000.wav", "audio_00001.wav"])
+            records = json.loads((out_dir / "energy" / "metadata.json").read_text(encoding="utf-8"))
+            self.assertEqual(records[0]["qc"]["tier"], "GOLD")
+            self.assertEqual(records[1]["qc"]["tier"], "SILVER")
+            self.assertTrue(records[1]["qc"]["usable_for_training"])
+            self.assertIn("speaker_mismatch", records[1]["qc"]["reasons"])
+            self.assertEqual(records[1]["text"], "理論的には可能よ。")
+
+    def test_speaker_verify_device_config_warnings_and_snr_gain_reversion(self):
+        import scripts.voice_dataset_miner as miner
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            out_dir = tmp / "processed"
+            slices_dir = out_dir / "energy" / "slices"
+            slices_dir.mkdir(parents=True)
+
+            sr = 44100
+            t = np.linspace(0, 3.0, sr * 3, endpoint=False, dtype=np.float32)
+            env = np.where((t % 0.6) < 0.45, 1.0, 0.02).astype(np.float32)
+            wave = (0.30 * env * np.sin(2 * np.pi * 240.0 * t)).astype(np.float32)
+            wav0 = slices_dir / "audio_00000.wav"
+            sf.write(str(wav0), wave, sr, subtype="PCM_16")
+
+            # Seed legacy metadata with applied_gain_db=12.0 and no snr_measured_on
+            meta_path = out_dir / "energy" / "metadata.json"
+            meta_path.write_text(
+                json.dumps(
+                    [
+                        {
+                            "id": 0,
+                            "filename": wav0.name,
+                            "relative_path": f"energy/slices/{wav0.name}",
+                            "absolute_path": str(wav0),
+                            "source_file": "legacy.wav",
+                            "start_time_sec": 0.0,
+                            "end_time_sec": 3.0,
+                            "slicer_method": "energy",
+                            "duration_sec": 3.0,
+                            "status": "CLEAN",
+                            "clean_boundary": True,
+                            "clipping_rate": 0.0,
+                            "raw_rms_db": -26.0,
+                            "raw_peak_db": -13.0,
+                            "applied_gain_db": 12.0,
+                        }
+                    ]
+                ),
+                encoding="utf-8",
+            )
+
+            ref_wav = tmp / "ref.wav"
+            sf.write(str(ref_wav), wave, sr, subtype="PCM_16")
+            missing_neg = tmp / "does_not_exist_neg.wav"
+
+            cfg_path = tmp / "sv_device_cfg.json"
+            cfg_data = json.loads((REPO_ROOT / "configs" / "default_config.json").read_text(encoding="utf-8"))
+            cfg_data["paths"]["output_dir"] = str(out_dir)
+            cfg_data["asr"]["device"] = "cuda"
+            cfg_data["enrichment"]["speaker_verification"]["device"] = "cpu"
+            cfg_data["enrichment"]["speaker_verification"]["negative_reference_audio"] = [str(missing_neg)]
+            cfg_path.write_text(json.dumps(cfg_data), encoding="utf-8")
+
+            captured_sv_devices = []
+
+            class FakeVerifier:
+                def __init__(self, cfg=None, cache_dir=None, embedder_fn=None):
+                    captured_sv_devices.append((cfg or {}).get("device"))
+                    self.unavailable_reason = None
+
+                def resolve_reference_centroid(self, ref_paths, neg_paths=None, *, retag_only=False):
+                    return True
+
+                def verify_slice(self, wav_path, audio_sha256=None, *, retag_only=False):
+                    return {
+                        "speaker_similarity": 0.90,
+                        "speaker_margin": None,
+                        "speaker_purity": "match",
+                        "speaker_verify_cached": False,
+                    }
+
+                def save_cache(self):
+                    pass
+
+                def release(self):
+                    pass
+
+            stdout_buf = io.StringIO()
+            with mock.patch("torch.cuda.is_available", return_value=True), mock.patch.object(
+                miner, "SpeakerPurityVerifier", FakeVerifier
+            ):
+                with mock.patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "voice_dataset_miner.py",
+                        "--config", str(cfg_path),
+                        "--slicer", "energy",
+                        "--skip-slicing",
+                        "--skip-transcribe",
+                        "--speaker-verify",
+                        "--speaker-ref", str(ref_wav),
+                    ],
+                ):
+                    with contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(io.StringIO()):
+                        miner.main()
+
+            # enrichment.speaker_verification.device="cpu" must NOT be overwritten by asr.device="cuda"
+            self.assertEqual(captured_sv_devices, ["cpu"])
+            # Missing negative_reference_audio prints a warning
+            self.assertIn("negative_reference_audio not found", stdout_buf.getvalue())
+
+            # SNR on existing slice reverts applied_gain_db=12.0 before estimate_audio_snr
+            records = json.loads(meta_path.read_text(encoding="utf-8"))
+            self.assertEqual(records[0]["snr_measured_on"], "normalized_slice_gain_reverted")
+            self.assertIsNotNone(records[0]["noise_floor_db"])
+            self.assertLess(records[0]["noise_floor_db"], -40.0)
+
+            # Passing --speaker-ref while speaker_verify is disabled prints a warning
+            stdout_disabled = io.StringIO()
+            with mock.patch("torch.cuda.is_available", return_value=True):
+                with mock.patch.object(
+                    sys,
+                    "argv",
+                    [
+                        "voice_dataset_miner.py",
+                        "--config", str(cfg_path),
+                        "--slicer", "energy",
+                        "--skip-slicing",
+                        "--skip-transcribe",
+                        "--speaker-ref", str(ref_wav),
+                    ],
+                ):
+                    with contextlib.redirect_stdout(stdout_disabled), contextlib.redirect_stderr(io.StringIO()):
+                        miner.main()
+            self.assertIn("--speaker-ref was provided, but speaker verification is disabled", stdout_disabled.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

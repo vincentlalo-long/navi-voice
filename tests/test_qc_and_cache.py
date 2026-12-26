@@ -127,7 +127,7 @@ class TestQCAndCache(unittest.TestCase):
         self.assertTrue(qc_gold["usable_for_training"])
         self.assertTrue(qc_gold["usable_for_reference"])
 
-        # Uncertain label stays GOLD for training if acoustics/ASR are clean, but NOT usable_for_reference
+        # Legacy 'Uncertain' emotion abstention must NOT block acoustically/ASR-clean GOLD slices from reference use
         uncertain_rec = {
             **gold_rec,
             "vocal_expression": {
@@ -138,7 +138,7 @@ class TestQCAndCache(unittest.TestCase):
         qc_uncertain = evaluate_slice_qc(uncertain_rec)
         self.assertEqual(qc_uncertain["tier"], "GOLD")
         self.assertTrue(qc_uncertain["usable_for_training"])
-        self.assertFalse(qc_uncertain["usable_for_reference"])
+        self.assertTrue(qc_uncertain["usable_for_reference"])
 
         # BoH hallucination -> REJECT
         boh_diag = {
@@ -240,7 +240,24 @@ class TestQCAndCache(unittest.TestCase):
         self.assertFalse(qc_clip["usable_for_training"])
         self.assertTrue(len(qc_clip["reasons"]) > 0)
 
-        # High no_speech_prob with strong avg_logprob must NOT be falsely rejected
+        # Moderate no_speech_prob (0.50) with strong avg_logprob (-0.20) stays GOLD
+        nsp_gold_conf = _base_gold_record()
+        nsp_gold_conf["asr_diagnostics"]["no_speech_prob"] = 0.50
+        nsp_gold_conf["asr_diagnostics"]["avg_logprob"] = -0.20
+        qc_nsp_gold = evaluate_slice_qc(nsp_gold_conf)
+        self.assertEqual(qc_nsp_gold["tier"], "GOLD")
+        self.assertTrue(qc_nsp_gold["usable_for_training"])
+        self.assertTrue(qc_nsp_gold["usable_for_reference"])
+
+        # Moderate no_speech_prob (0.50) with weak avg_logprob (-0.50) demotes to SILVER
+        nsp_gold_weak = _base_gold_record()
+        nsp_gold_weak["asr_diagnostics"]["no_speech_prob"] = 0.50
+        nsp_gold_weak["asr_diagnostics"]["avg_logprob"] = -0.50
+        qc_nsp_weak = evaluate_slice_qc(nsp_gold_weak)
+        self.assertEqual(qc_nsp_weak["tier"], "SILVER")
+        self.assertIn("no_speech_prob_above_gold", qc_nsp_weak["reasons"])
+
+        # Very high no_speech_prob (>0.70 hard cap) with strong avg_logprob demotes to SILVER (not REJECT)
         nsp_confident = _base_gold_record()
         nsp_confident["asr_diagnostics"]["no_speech_prob"] = 0.75
         nsp_confident["asr_diagnostics"]["avg_logprob"] = -0.25
@@ -248,6 +265,7 @@ class TestQCAndCache(unittest.TestCase):
         self.assertEqual(qc_nsp_conf["tier"], "SILVER")
         self.assertTrue(qc_nsp_conf["usable_for_training"])
         self.assertNotIn("no_speech_prob_above_silver", qc_nsp_conf["reasons"])
+        self.assertIn("no_speech_prob_above_gold", qc_nsp_conf["reasons"])
 
         # High no_speech_prob WITH low avg_logprob must still REJECT
         nsp_low_lp = _base_gold_record()
@@ -404,6 +422,182 @@ class TestQCAndCache(unittest.TestCase):
         flags = evaluate_asr_gates({"raw_text": "", "canonical_text": "", "avg_logprob": None}, 2.0)
         self.assertIn("ASR_EMPTY_TEXT", flags)
         self.assertIn("ASR_LOW_LOGPROB", flags)
+
+    def test_snr_and_possible_bgm_qc_gates(self):
+        # Default config (min_snr_db=None, reject_possible_bgm=False) must NOT penalize low SNR or possible_bgm
+        low_snr_rec = {**_base_gold_record(), "snr_db": 5.0, "possible_bgm": True}
+        qc_default = evaluate_slice_qc(low_snr_rec)
+        self.assertEqual(qc_default["tier"], "GOLD")
+        self.assertTrue(qc_default["usable_for_training"])
+        self.assertTrue(qc_default["usable_for_reference"])
+
+        # Missing snr_db stays GOLD even when min_snr_db thresholds are configured
+        strict_snr_cfg = {
+            "enrichment": {
+                "qc_gates": {
+                    "gold": {"min_snr_db": 20.0, "reject_possible_bgm": True},
+                    "silver": {"min_snr_db": 12.0},
+                }
+            }
+        }
+        qc_no_snr = evaluate_slice_qc(_base_gold_record(), cfg=strict_snr_cfg)
+        self.assertEqual(qc_no_snr["tier"], "GOLD")
+        self.assertTrue(qc_no_snr["usable_for_reference"])
+
+        # snr_db below silver threshold -> REJECT
+        qc_snr_rej = evaluate_slice_qc({**_base_gold_record(), "snr_db": 10.5}, cfg=strict_snr_cfg)
+        self.assertEqual(qc_snr_rej["tier"], "REJECT")
+        self.assertFalse(qc_snr_rej["usable_for_training"])
+        self.assertFalse(qc_snr_rej["usable_for_reference"])
+        self.assertIn("snr_below_silver", qc_snr_rej["reasons"])
+
+        # snr_db between silver and gold thresholds -> SILVER
+        qc_snr_silver = evaluate_slice_qc({**_base_gold_record(), "snr_db": 16.0}, cfg=strict_snr_cfg)
+        self.assertEqual(qc_snr_silver["tier"], "SILVER")
+        self.assertTrue(qc_snr_silver["usable_for_training"])
+        self.assertFalse(qc_snr_silver["usable_for_reference"])
+        self.assertIn("snr_below_gold", qc_snr_silver["reasons"])
+
+        # High SNR with possible_bgm=True and reject_possible_bgm=True -> SILVER
+        qc_bgm = evaluate_slice_qc(
+            {**_base_gold_record(), "snr_db": 24.0, "possible_bgm": True},
+            cfg=strict_snr_cfg,
+        )
+        self.assertEqual(qc_bgm["tier"], "SILVER")
+        self.assertTrue(qc_bgm["usable_for_training"])
+        self.assertFalse(qc_bgm["usable_for_reference"])
+        self.assertIn("possible_bgm_detected", qc_bgm["reasons"])
+
+        # Clean SNR and no BGM -> GOLD
+        qc_clean = evaluate_slice_qc(
+            {**_base_gold_record(), "snr_db": 28.0, "possible_bgm": False},
+            cfg=strict_snr_cfg,
+        )
+        self.assertEqual(qc_clean["tier"], "GOLD")
+        self.assertTrue(qc_clean["usable_for_reference"])
+
+    def test_speaker_purity_qc_gates(self):
+        # match and unknown stay GOLD (backward compatible)
+        for purity in ("match", "unknown", None):
+            rec = _base_gold_record()
+            if purity is not None:
+                rec["speaker_purity"] = purity
+            qc = evaluate_slice_qc(rec)
+            self.assertEqual(qc["tier"], "GOLD", msg=f"purity={purity}")
+            self.assertTrue(qc["usable_for_training"])
+            self.assertTrue(qc["usable_for_reference"])
+
+        # borderline -> SILVER by default (demote_borderline_to_silver=True)
+        borderline_rec = {**_base_gold_record(), "speaker_purity": "borderline"}
+        qc_borderline = evaluate_slice_qc(borderline_rec)
+        self.assertEqual(qc_borderline["tier"], "SILVER")
+        self.assertTrue(qc_borderline["usable_for_training"])
+        self.assertFalse(qc_borderline["usable_for_reference"])
+        self.assertIn("speaker_borderline", qc_borderline["reasons"])
+
+        # borderline with demote_borderline_to_silver=False -> stays GOLD
+        no_demote_cfg = {
+            "enrichment": {"qc_gates": {"speaker": {"demote_borderline_to_silver": False}}}
+        }
+        qc_borderline_gold = evaluate_slice_qc(borderline_rec, cfg=no_demote_cfg)
+        self.assertEqual(qc_borderline_gold["tier"], "GOLD")
+        self.assertTrue(qc_borderline_gold["usable_for_reference"])
+
+        # mismatch -> REJECT by default (enforce_reject_on_mismatch=True)
+        mismatch_rec = {**_base_gold_record(), "speaker_purity": "mismatch"}
+        qc_mismatch_rej = evaluate_slice_qc(mismatch_rec)
+        self.assertEqual(qc_mismatch_rej["tier"], "REJECT")
+        self.assertFalse(qc_mismatch_rej["usable_for_training"])
+        self.assertFalse(qc_mismatch_rej["usable_for_reference"])
+        self.assertEqual(qc_mismatch_rej["reasons"], ["speaker_mismatch"])
+
+        # mismatch with enforce_reject_on_mismatch=False -> demoted to SILVER
+        soft_mismatch_cfg = {
+            "enrichment": {"qc_gates": {"speaker": {"enforce_reject_on_mismatch": False}}}
+        }
+        qc_mismatch_silver = evaluate_slice_qc(mismatch_rec, cfg=soft_mismatch_cfg)
+        self.assertEqual(qc_mismatch_silver["tier"], "SILVER")
+        self.assertTrue(qc_mismatch_silver["usable_for_training"])
+        self.assertFalse(qc_mismatch_silver["usable_for_reference"])
+        self.assertIn("speaker_mismatch", qc_mismatch_silver["reasons"])
+
+    def test_resolve_config_enforce_reject_on_mismatch_false_demotes_mismatch_to_silver(self):
+        import json
+        from scripts.voice_dataset_miner import resolve_config
+
+        repo_root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmpdir:
+            profile_path = Path(tmpdir) / "soft_speaker.json"
+            profile_path.write_text(
+                json.dumps(
+                    {
+                        "enrichment": {
+                            "qc_gates": {
+                                "speaker": {
+                                    "enforce_reject_on_mismatch": False,
+                                }
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            resolved = resolve_config("configs/default_config.json", str(profile_path), repo_root)
+            self.assertNotIn(
+                "enforce_reject_on_mismatch",
+                resolved["enrichment"]["speaker_verification"],
+            )
+            mismatch_rec = {**_base_gold_record(), "speaker_purity": "mismatch"}
+            qc = evaluate_slice_qc(mismatch_rec, cfg=resolved)
+            self.assertEqual(qc["tier"], "SILVER")
+            self.assertTrue(qc["usable_for_training"])
+            self.assertFalse(qc["usable_for_reference"])
+            self.assertIn("speaker_mismatch", qc["reasons"])
+
+            # Legacy fallback still works when qc_gates.speaker is absent
+            legacy_cfg = {"speaker_verification": {"enforce_reject_on_mismatch": False}}
+            qc_legacy = evaluate_slice_qc(mismatch_rec, cfg=legacy_cfg)
+            self.assertEqual(qc_legacy["tier"], "SILVER")
+            self.assertIn("speaker_mismatch", qc_legacy["reasons"])
+
+    def test_select_reference_prompts_filters_mismatch_and_borderline(self):
+        from modules.enrichment.packager import select_reference_prompts
+
+        def _ref_rec(idx: int, purity, sim=None):
+            rec = _base_gold_record()
+            rec.update({
+                "id": idx,
+                "filename": f"audio_{idx:05d}.wav",
+                "relative_path": f"energy/slices/audio_{idx:05d}.wav",
+                "absolute_path": f"/tmp/audio_{idx:05d}.wav",
+                "source_file": "src.wav",
+                "start_time_sec": idx * 5.0,
+                "end_time_sec": idx * 5.0 + 4.8,
+                "speaker_purity": purity,
+                "speaker_similarity": sim,
+                "qc": {
+                    "tier": "GOLD",
+                    "reasons": [],
+                    "usable_for_training": True,
+                    "usable_for_reference": True,
+                },
+            })
+            return rec
+
+        records = [
+            _ref_rec(0, "mismatch", 0.20),
+            _ref_rec(1, "borderline", 0.55),
+            _ref_rec(2, "match", 0.72),
+            _ref_rec(3, "match", 0.95),
+            _ref_rec(4, "unknown", None),
+        ]
+        cands, active = select_reference_prompts(records, top_candidates_per_cat=5, active_per_cat=3)
+        chosen = [c["filename"] for c in cands["Intellectual/Analytical"]]
+        self.assertNotIn("audio_00000.wav", chosen)
+        self.assertNotIn("audio_00001.wav", chosen)
+        self.assertIn("audio_00004.wav", chosen)
+        # Higher speaker_similarity tie-breaker ranks audio_00003 ahead of audio_00002
+        self.assertEqual(active["Intellectual/Analytical"][0]["filename"], "audio_00003.wav")
 
 
 if __name__ == "__main__":

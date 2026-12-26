@@ -28,6 +28,9 @@
     "whisper_model_size": "base",
     "normalization_method": "peak",
     "target_lufs": -20.0,
+    "group_target_lufs": -23.0,
+    "max_gain_db": 18.0,
+    "peak_ceiling_db": -1.0,
     "adaptive_threshold": false
   },
   "asr": {
@@ -38,6 +41,20 @@
     "language": "ja"
   },
   "enrichment": {
+    "speaker_verification": {
+      "enabled": false,
+      "backend": "auto",
+      "model_id": null,
+      "device": "cuda",
+      "reference_audio": [],
+      "reference_slices": [],
+      "negative_reference_audio": [],
+      "min_similarity": 0.65,
+      "mismatch_similarity": 0.45,
+      "min_margin": null,
+      "skip_asr_on_mismatch": true,
+      "cache_embeddings": true
+    },
     "qc_gates": {
       "asr": {
         "max_compression_ratio": 2.4,
@@ -64,12 +81,16 @@
         "max_duration_sec": 10.0,
         "min_avg_logprob": -0.60,
         "max_no_speech_prob": 0.40,
+        "no_speech_min_avg_logprob": -0.45,
+        "hard_max_no_speech_prob": 0.70,
         "max_compression_ratio": 2.0,
         "min_effective_cps": null,
         "max_effective_cps": null,
         "reference_status": "CLEAN",
         "reference_min_duration_sec": 3.5,
-        "reference_max_duration_sec": 8.0
+        "reference_max_duration_sec": 8.0,
+        "min_snr_db": null,
+        "reject_possible_bgm": false
       },
       "silver": {
         "disallowed_statuses": ["TOO_SHORT"],
@@ -80,7 +101,12 @@
         "max_no_speech_prob": 0.60,
         "max_compression_ratio": 2.4,
         "min_effective_cps": null,
-        "max_effective_cps": null
+        "max_effective_cps": null,
+        "min_snr_db": null
+      },
+      "speaker": {
+        "enforce_reject_on_mismatch": true,
+        "demote_borderline_to_silver": true
       }
     },
     "prosody": {

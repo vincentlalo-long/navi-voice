@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
+from modules.evaluation.tts.runner import _aggregate_item_rows
 from modules.evaluation.tts import (
     CachedEvalTranscriber,
     ModelEvalSpec,
@@ -270,6 +271,85 @@ class TestTTSBenchmark(unittest.TestCase):
             self.assertIn("model_a", md_text)
             self.assertIn("Original recordings", md_text)
             self.assertIn("CER Reading (JP)", md_text)
+
+    def test_clipping_detection_distinguishes_peak_normalization_from_hard_clipping(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            sr = 24000
+            t = np.linspace(0.0, 1.0, sr, endpoint=False, dtype=np.float32)
+
+            # 1. Clean enveloped sine wave peak-normalized to int16 full scale (+/-32767):
+            #    only 1-3 isolated peak samples exceed -0.05 dBFS (not true digital clipping).
+            envelope = np.exp(-0.5 * ((t - 0.5) / 0.008) ** 2).astype(np.float32)
+            clean_wave = envelope * np.sin(2.0 * np.pi * 1000.0 * t).astype(np.float32)
+            clean_wave = clean_wave / float(np.max(np.abs(clean_wave))) * (32767.0 / 32768.0)
+            clean_wav = tmp / "peak_normalized.wav"
+            sf.write(str(clean_wav), clean_wave, sr, subtype="PCM_16")
+
+            clean_dsp = evaluate_audio_dsp(clean_wav)
+            self.assertGreater(clean_dsp["clipping_rate"], 0.0)
+            self.assertEqual(clean_dsp["clipped_run_count"], 0)
+            self.assertFalse(clean_dsp["has_clipping"])
+            clean_agg = _aggregate_item_rows([{"wav_found": True, **clean_dsp}])
+            self.assertEqual(clean_agg["clipping_pct"], 0.0)
+
+            # 2. Hard-clipped waveform with contiguous flat-topped samples at full scale.
+            clipped_wave = np.clip(2.5 * np.sin(2.0 * np.pi * 220.0 * t), -1.0, 1.0).astype(np.float32)
+            clipped_wav = tmp / "hard_clipped.wav"
+            sf.write(str(clipped_wav), clipped_wave, sr, subtype="PCM_16")
+
+            clipped_dsp = evaluate_audio_dsp(clipped_wav)
+            self.assertGreater(clipped_dsp["clipped_run_count"], 0)
+            self.assertTrue(clipped_dsp["has_clipping"])
+            clipped_agg = _aggregate_item_rows([{"wav_found": True, **clipped_dsp}])
+            self.assertEqual(clipped_agg["clipping_pct"], 100.0)
+
+            # 3. Legacy rows lacking has_clipping fall back to clipping_rate >= 0.001.
+            legacy_clean = _aggregate_item_rows([{"wav_found": True, "clipping_rate": 0.0001}])
+            legacy_clipped = _aggregate_item_rows([{"wav_found": True, "clipping_rate": 0.002}])
+            self.assertEqual(legacy_clean["clipping_pct"], 0.0)
+            self.assertEqual(legacy_clipped["clipping_pct"], 100.0)
+
+    def test_clipping_detection_boundary_runs_and_empty_audio(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            sr = 24000
+
+            # 1. Clipping run starting at sample 0
+            start_clip = np.zeros(sr, dtype=np.float32)
+            start_clip[:4] = 1.0
+            start_wav = tmp / "clip_start.wav"
+            sf.write(str(start_wav), start_clip, sr, subtype="PCM_16")
+            start_dsp = evaluate_audio_dsp(start_wav)
+            self.assertEqual(start_dsp["clipped_run_count"], 1)
+            self.assertTrue(start_dsp["has_clipping"])
+
+            # 2. Clipping run ending at sample N-1
+            end_clip = np.zeros(sr, dtype=np.float32)
+            end_clip[-4:] = -1.0
+            end_wav = tmp / "clip_end.wav"
+            sf.write(str(end_wav), end_clip, sr, subtype="PCM_16")
+            end_dsp = evaluate_audio_dsp(end_wav)
+            self.assertEqual(end_dsp["clipped_run_count"], 1)
+            self.assertTrue(end_dsp["has_clipping"])
+
+            # 3. Both start (0) and end (N-1) clipped runs
+            both_clip = np.zeros(sr, dtype=np.float32)
+            both_clip[:3] = 1.0
+            both_clip[-3:] = -1.0
+            both_wav = tmp / "clip_both.wav"
+            sf.write(str(both_wav), both_clip, sr, subtype="PCM_16")
+            both_dsp = evaluate_audio_dsp(both_wav)
+            self.assertEqual(both_dsp["clipped_run_count"], 2)
+            self.assertTrue(both_dsp["has_clipping"])
+
+            # 4. Empty audio edge case (0 samples)
+            empty_wav = tmp / "empty.wav"
+            sf.write(str(empty_wav), np.zeros(0, dtype=np.float32), sr, subtype="PCM_16")
+            empty_dsp = evaluate_audio_dsp(empty_wav)
+            self.assertEqual(empty_dsp["duration_sec"], 0.0)
+            self.assertEqual(empty_dsp["clipped_run_count"], 0)
+            self.assertFalse(empty_dsp["has_clipping"])
 
 
 if __name__ == "__main__":

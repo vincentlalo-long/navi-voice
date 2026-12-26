@@ -15,10 +15,11 @@ Exit code: 0 when no error is found, 1 when at least one error is found.
 
 import argparse
 import json
+import re
 import sys
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import soundfile as sf
 
@@ -39,6 +40,12 @@ SBV2_VALID_LIST_LANGS = frozenset({"JP", "EN", "ZH"})
 _LANG_TO_SBV2 = {"ja": "JP", "en": "EN", "zh": "ZH"}
 
 _LEVEL_ORDER = {"error": 0, "warning": 1, "info": 2}
+_JP_PHONETIC_RE = re.compile(
+    r"[\u3040-\u309F\u30A0-\u30FF\u31F0-\u31FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF66-\uFF9F\U00020000-\U0002A6DF]"
+)
+_CJK_IDEOGRAPH_RE = re.compile(
+    r"[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\U00020000-\U0002A6DF]"
+)
 
 
 def sbv2_language_code(language: Optional[str]) -> Optional[str]:
@@ -258,12 +265,65 @@ def _check_existing_lists(dataset_dir: Path, issues: _Issues) -> Dict[str, int]:
     return stats
 
 
+def _check_japanese_yomi(
+    texts_with_labels: Sequence[Tuple[str, str]],
+    issues: _Issues,
+) -> None:
+    """Optionally validate Japanese kana conversion using pyopenjtalk."""
+    if not texts_with_labels:
+        return
+    try:
+        import pyopenjtalk  # type: ignore[import-not-found]
+    except Exception as exc:  # noqa: BLE001 - optional dependency
+        issues.add(
+            "info",
+            "YOMI_CHECK_SKIPPED",
+            f"pyopenjtalk is not installed ({type(exc).__name__}); skipped Japanese yomi check.",
+        )
+        return
+
+    for text, label in texts_with_labels:
+        stripped = str(text or "").strip()
+        if not stripped:
+            continue
+        try:
+            raw_kana = pyopenjtalk.g2p(stripped, kana=True)
+        except Exception as exc:  # noqa: BLE001 - report conversion failure without aborting
+            issues.add(
+                "warning",
+                "YOMI_CONVERSION_FAILED",
+                "pyopenjtalk.g2p failed or returned an empty reading for Japanese text.",
+                f"{label}: {stripped[:40]} ({type(exc).__name__}: {exc})",
+            )
+            continue
+
+        kana = str(raw_kana or "").strip()
+        if not kana and _JP_PHONETIC_RE.search(stripped):
+            issues.add(
+                "warning",
+                "YOMI_CONVERSION_FAILED",
+                "pyopenjtalk.g2p failed or returned an empty reading for Japanese text.",
+                f"{label}: {stripped[:40]}",
+            )
+            continue
+
+        if _CJK_IDEOGRAPH_RE.search(kana):
+            issues.add(
+                "warning",
+                "YOMI_UNCONVERTED_KANJI",
+                "pyopenjtalk.g2p output still contains CJK ideographs (unconverted kanji) "
+                "that may break SBV2 preprocess_text.py.",
+                f"{label}: {stripped[:30]} -> {kana[:30]}",
+            )
+
+
 def check_processed_dataset(
     dataset_dir: Path,
     language: Optional[str] = None,
     styles: str = "none",
     min_style_count: int = SBV2_DEFAULT_MIN_STYLE_UTTERANCES,
     slices_subfolder: str = "slices",
+    check_yomi: bool = False,
 ) -> Dict[str, Any]:
     """Check a navi-voice processed dataset dir against SBV2 requirements."""
     dataset_dir = Path(dataset_dir)
@@ -336,6 +396,7 @@ def check_processed_dataset(
     lang_counts: Counter[str] = Counter()
     speaker_counts: Counter[str] = Counter()
     style_counts: Counter[str] = Counter()
+    jp_texts: List[Tuple[str, str]] = []
     total_duration = 0.0
 
     for rec in usable:
@@ -380,6 +441,8 @@ def check_processed_dataset(
                     "SBV2 esd.list language column only supports JP, EN, ZH.",
                     f"{label} ({lang})",
                 )
+            elif sbv2_language_code(lang) == "JP" and text.strip():
+                jp_texts.append((text.strip(), label))
 
             speaker = str(rec.get("speaker") or "").strip() or "(missing)"
             speaker_counts[speaker] += 1
@@ -452,6 +515,8 @@ def check_processed_dataset(
         )
 
     summary["existing_lists"] = _check_existing_lists(dataset_dir, issues)
+    if check_yomi:
+        _check_japanese_yomi(jp_texts, issues)
 
     return {
         "summary": summary,
@@ -461,7 +526,10 @@ def check_processed_dataset(
     }
 
 
-def check_esd_export(dataset_dir: Path) -> Optional[Dict[str, Any]]:
+def check_esd_export(
+    dataset_dir: Path,
+    check_yomi: bool = False,
+) -> Optional[Dict[str, Any]]:
     """Strictly validate a Style-BERT-VITS2 export directory (esd.list + raw/)."""
     dataset_dir = Path(dataset_dir)
     esd_path = dataset_dir / "esd.list"
@@ -495,6 +563,7 @@ def check_esd_export(dataset_dir: Path) -> Optional[Dict[str, Any]]:
     seen_texts: Dict[str, int] = {}
     sr_counts: Counter[str] = Counter()
     ch_counts: Counter[str] = Counter()
+    jp_texts: List[Tuple[str, str]] = []
     total_duration = 0.0
 
     for line_no, raw_line in enumerate(esd_path.read_text(encoding="utf-8").splitlines(), start=1):
@@ -552,6 +621,8 @@ def check_esd_export(dataset_dir: Path) -> Optional[Dict[str, Any]]:
                 )
             else:
                 seen_texts[norm_text] = line_no
+            if lang_col == "JP":
+                jp_texts.append((norm_text, f"line {line_no} ({wav_rel})"))
 
         candidate = raw_dir / wav_rel
         if not candidate.is_file() and candidate.suffix.lower() != ".wav":
@@ -598,6 +669,9 @@ def check_esd_export(dataset_dir: Path) -> Optional[Dict[str, Any]]:
                 "0-1 subfolder under raw/ means SBV2 trains only the default Neutral style.",
             )
 
+    if check_yomi:
+        _check_japanese_yomi(jp_texts, issues)
+
     summary["duration_sec"] = round(total_duration, 2)
     summary["sample_rates"] = dict(sr_counts)
     summary["channels"] = dict(ch_counts)
@@ -614,6 +688,7 @@ def run_checks(
     language: Optional[str] = None,
     styles: str = "none",
     min_style_count: int = SBV2_DEFAULT_MIN_STYLE_UTTERANCES,
+    check_yomi: bool = False,
 ) -> Dict[str, Any]:
     """Run all applicable SBV2 compatibility checks on a dataset directory."""
     dataset_dir = Path(dataset_dir)
@@ -636,22 +711,38 @@ def run_checks(
             ],
         }
 
-    processed = check_processed_dataset(
-        dataset_dir,
-        language=language,
-        styles=styles,
-        min_style_count=min_style_count,
+    esd_export = check_esd_export(dataset_dir, check_yomi=check_yomi)
+    slices_dir = dataset_dir / "slices"
+    has_processed_artifacts = (
+        (dataset_dir / "metadata.json").is_file()
+        or (dataset_dir / "manifest.jsonl").is_file()
+        or (slices_dir.is_dir() and any(slices_dir.glob("*.wav")))
     )
-    esd_export = check_esd_export(dataset_dir)
+    if esd_export is not None and not has_processed_artifacts:
+        processed = None
+    else:
+        processed = check_processed_dataset(
+            dataset_dir,
+            language=language,
+            styles=styles,
+            min_style_count=min_style_count,
+            check_yomi=check_yomi,
+        )
 
-    combined_issues = list(processed["issues"])
+    combined_issues: List[Dict[str, Any]] = []
+    if processed is not None:
+        combined_issues.extend(processed["issues"])
     if esd_export is not None:
         # Prefix export issues so both sections stay distinguishable in the flat list.
         for issue in esd_export["issues"]:
             combined_issues.append({**issue, "code": f"ESD_{issue['code']}"})
 
-    error_count = processed["error_count"] + (esd_export["error_count"] if esd_export else 0)
-    warning_count = processed["warning_count"] + (esd_export["warning_count"] if esd_export else 0)
+    error_count = (processed["error_count"] if processed is not None else 0) + (
+        esd_export["error_count"] if esd_export else 0
+    )
+    warning_count = (processed["warning_count"] if processed is not None else 0) + (
+        esd_export["warning_count"] if esd_export else 0
+    )
     return {
         "dataset_dir": str(dataset_dir),
         "processed": processed,
@@ -761,6 +852,11 @@ def main() -> None:
         help="Minimum usable utterances for a delivery style to get its own SBV2 subfolder",
     )
     parser.add_argument(
+        "--check-yomi",
+        action="store_true",
+        help="Optionally validate Japanese text readings with pyopenjtalk.g2p(text, kana=True)",
+    )
+    parser.add_argument(
         "--output-report",
         type=str,
         default=None,
@@ -780,6 +876,7 @@ def main() -> None:
         language=args.language,
         styles=args.styles,
         min_style_count=args.min_style_count,
+        check_yomi=args.check_yomi,
     )
     print_report(report)
 

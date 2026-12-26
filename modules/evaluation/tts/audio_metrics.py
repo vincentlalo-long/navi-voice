@@ -55,12 +55,23 @@ def evaluate_audio_dsp(
             bounds = np.flatnonzero(np.diff(np.r_[False, interior, False]))
             lengths = bounds[1::2] - bounds[::2]
             pause_fraction = float(lengths[lengths >= 8].sum() / len(interior))
+    clip_thresh = 10.0 ** (-0.05 / 20.0)
+    if len(audio) > 0:
+        clipped_mask = np.abs(audio) >= clip_thresh
+        clip_bounds = np.flatnonzero(np.diff(np.r_[False, clipped_mask, False]))
+        clip_run_lengths = clip_bounds[1::2] - clip_bounds[::2]
+        clipped_run_count = int(np.sum(clip_run_lengths >= 3))
+    else:
+        clipped_run_count = 0
+    has_clipping = bool(clipped_run_count > 0 or stats["clipping_rate"] >= 0.001)
     return {
         "sample_rate": sr,
         "duration_sec": stats["duration_sec"],
         "rms_db": stats["rms_db"],
         "peak_db": stats["peak_db"],
         "clipping_rate": stats["clipping_rate"],
+        "clipped_run_count": clipped_run_count,
+        "has_clipping": has_clipping,
         "boundary_status": edges["status"],
         "clean_boundary": bool(edges["clean_boundary"]),
         "step_jump": edges["step_jump"],

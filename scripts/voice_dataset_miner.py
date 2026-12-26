@@ -13,6 +13,7 @@ Architecture:
 import argparse
 import gc
 import json
+import math
 import sys
 import tempfile
 from pathlib import Path
@@ -29,14 +30,19 @@ if str(VOICE_ROOT) not in sys.path:
     sys.path.insert(0, str(VOICE_ROOT))
 
 from modules.audio import (
+    apply_group_gain_with_ceiling,
     apply_raised_cosine_fade,
     compute_audio_stats,
     compute_edge_metrics,
+    compute_group_ebur128_gain,
+    estimate_audio_snr,
     normalize_loudness_ebur128,
     normalize_peak,
 )
 from modules.enrichment import (
+    DEFAULT_SPEAKER_VERIFY_CFG,
     HardenedWhisperTranscriber,
+    SpeakerPurityVerifier,
     canonicalize_text,
     compute_file_sha256,
     compute_speaking_rates,
@@ -49,7 +55,9 @@ from modules.enrichment import (
     mirror_custom_export_paths,
     normalize_language_code,
     resolve_effective_emotion,
+    unknown_speaker_result,
 )
+from modules.enrichment.quality_control import _extract_speaker_qc_cfg
 from modules.tagging import (
     PROSODY_EXTRACTOR_VERSION,
     TAGGER_VERSION,
@@ -345,8 +353,21 @@ def main():
         "--norm-method",
         type=str,
         default=None,
-        choices=["peak", "ebu_r128"],
-        help="Loudness normalization method: 'peak' (default) or 'ebu_r128' (-20 LUFS)",
+        choices=["peak", "ebu_r128", "group_ebu_r128"],
+        help="Loudness normalization method: 'peak' (default), 'ebu_r128' (-20 LUFS), or 'group_ebu_r128' (source-level -23 LUFS)",
+    )
+    parser.add_argument(
+        "--speaker-verify",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Enable or disable neural speaker purity verification (overrides enrichment.speaker_verification.enabled)",
+    )
+    parser.add_argument(
+        "--speaker-ref",
+        type=str,
+        action="append",
+        default=None,
+        help="Path to a target-speaker reference WAV for speaker purity verification (repeatable; overrides reference_audio)",
     )
     parser.add_argument(
         "--sample-seconds",
@@ -423,10 +444,27 @@ def main():
     audio_cfg = config.get("audio", {})
     sampling_rate = int(audio_cfg.get("sample_rate", 44100))
     target_peak_db = float(audio_cfg.get("target_peak_db", -1.0))
+    group_target_lufs = float(audio_cfg.get("group_target_lufs", -23.0))
+    max_gain_db = float(audio_cfg.get("max_gain_db", 18.0))
+    peak_ceiling_db = float(audio_cfg.get("peak_ceiling_db", target_peak_db))
 
-    # Enrichment / Prosody / Classifier parameters
+    # Enrichment / Prosody / Classifier / Speaker Verification parameters
     raw_enrichment_cfg = config.get("enrichment", {})
     enrichment_cfg = raw_enrichment_cfg if isinstance(raw_enrichment_cfg, dict) else {}
+    sv_cfg = dict(DEFAULT_SPEAKER_VERIFY_CFG)
+    raw_sv_cfg = enrichment_cfg.get("speaker_verification")
+    if isinstance(raw_sv_cfg, dict):
+        sv_cfg.update(raw_sv_cfg)
+    if args.speaker_verify is not None:
+        sv_cfg["enabled"] = bool(args.speaker_verify)
+    speaker_verify_enabled = bool(sv_cfg.get("enabled", False))
+    speaker_qc_cfg = _extract_speaker_qc_cfg(config)
+    enforce_reject_on_mismatch = bool(speaker_qc_cfg.get("enforce_reject_on_mismatch", True))
+    if args.speaker_ref and not speaker_verify_enabled:
+        print(
+            "[!] Warning: --speaker-ref was provided, but speaker verification is disabled. "
+            "Pass --speaker-verify or set enrichment.speaker_verification.enabled=true to run it."
+        )
     raw_prosody_cfg = enrichment_cfg.get("prosody", {})
     prosody_cfg = raw_prosody_cfg if isinstance(raw_prosody_cfg, dict) else {}
     f0_min_hz = float(prosody_cfg.get("f0_min_hz", 75.0))
@@ -449,7 +487,11 @@ def main():
     asr_cfg = raw_asr_cfg if isinstance(raw_asr_cfg, dict) else {}
     model_size = args.model_size or asr_cfg.get("model_size", "large-v3")
     device = args.device or asr_cfg.get("device", "cuda")
-    needs_compute_device = (not args.skip_slicing) or (not args.skip_transcribe and not args.retag_only)
+    needs_compute_device = (
+        (not args.skip_slicing)
+        or (not args.skip_transcribe and not args.retag_only)
+        or (speaker_verify_enabled and not args.retag_only)
+    )
     if device == "cuda" and needs_compute_device:
         import torch
 
@@ -497,7 +539,16 @@ def main():
     existing_meta_path = slicer_output_dir / metadata_json_name
     old_by_name = _load_existing_metadata_map(existing_meta_path)
     has_any_asr_cache = any(
-        isinstance(rec.get("asr_diagnostics"), dict) for rec in old_by_name.values()
+        isinstance(rec.get("asr_diagnostics"), dict)
+        and (
+            bool(
+                (rec.get("provenance") if isinstance(rec.get("provenance"), dict) else {}).get(
+                    "asr_model"
+                )
+            )
+            or bool(str(rec["asr_diagnostics"].get("canonical_text") or "").strip())
+        )
+        for rec in old_by_name.values()
     )
     if args.retag_only and not has_any_asr_cache:
         print(
@@ -600,22 +651,57 @@ def main():
             print(f"    -> Extracted {len(chunks)} valid dialogue slices.")
 
             effective_norm = args.norm_method or audio_cfg.get("normalization_method", "peak")
-            if effective_norm not in ("peak", "ebu_r128"):
+            if effective_norm not in ("peak", "ebu_r128", "group_ebu_r128"):
                 print(f"    [!] Warning: Unknown normalization method '{effective_norm}'. Falling back to 'peak'.")
                 effective_norm = "peak"
             target_lufs = float(audio_cfg.get("target_lufs", -20.0))
 
+            raw_group_gain_db: Optional[float] = None
+            if effective_norm == "group_ebu_r128":
+                raw_chunks = [data[start_idx:end_idx] for start_idx, end_idx in chunks]
+                raw_group_gain_db, measured_lufs = compute_group_ebur128_gain(
+                    raw_chunks,
+                    sampling_rate,
+                    target_lufs=group_target_lufs,
+                    max_gain_db=max_gain_db,
+                )
+                del raw_chunks
+                lufs_desc = f"{measured_lufs:.2f} LUFS" if measured_lufs is not None else "unmeasurable"
+                print(
+                    f"    [i] Group EBU R128: measured={lufs_desc}, "
+                    f"group_gain={raw_group_gain_db:+.2f} dB (target={group_target_lufs:.1f} LUFS)"
+                )
+
             for start_idx, end_idx in tqdm(chunks, desc=f"    Writing {raw_path.stem}"):
                 chunk_audio = data[start_idx:end_idx]
+                snr_metrics = estimate_audio_snr(chunk_audio, sampling_rate)
                 faded_audio = apply_raised_cosine_fade(chunk_audio, sampling_rate, fade_ms=5.0)
-                if effective_norm == "ebu_r128":
-                    norm_audio = normalize_loudness_ebur128(
-                        faded_audio, sampling_rate, target_lufs=target_lufs, max_gain_db=18.0
+                if effective_norm == "group_ebu_r128":
+                    norm_audio, trim_db = apply_group_gain_with_ceiling(
+                        faded_audio,
+                        float(raw_group_gain_db or 0.0),
+                        peak_ceiling_db=peak_ceiling_db,
                     )
+                    source_group_gain_val: Optional[float] = round(float(raw_group_gain_db or 0.0), 2)
+                    peak_limiter_trim_val = trim_db
+                elif effective_norm == "ebu_r128":
+                    norm_audio = normalize_loudness_ebur128(
+                        faded_audio,
+                        sampling_rate,
+                        target_lufs=target_lufs,
+                        max_gain_db=max_gain_db,
+                        peak_ceiling_db=peak_ceiling_db,
+                    )
+                    source_group_gain_val = None
+                    peak_limiter_trim_val = 0.0
                 else:
                     norm_audio = normalize_peak(
-                        faded_audio, target_peak_db=target_peak_db, max_gain_db=18.0
+                        faded_audio,
+                        target_peak_db=target_peak_db,
+                        max_gain_db=max_gain_db,
                     )
+                    source_group_gain_val = None
+                    peak_limiter_trim_val = 0.0
 
                 slice_filename = f"{file_prefix}_{global_slice_idx:05d}.wav"
                 slice_path = slices_dir / slice_filename
@@ -647,6 +733,14 @@ def main():
                     "raw_rms_db": raw_stats["rms_db"],
                     "raw_peak_db": raw_stats["peak_db"],
                     "applied_gain_db": applied_gain_db,
+                    "normalization_method": effective_norm,
+                    "source_group_gain_db": source_group_gain_val,
+                    "peak_limiter_trim_db": peak_limiter_trim_val,
+                    "noise_floor_db": snr_metrics["noise_floor_db"],
+                    "speech_rms_db": snr_metrics["speech_rms_db"],
+                    "snr_db": snr_metrics["snr_db"],
+                    "possible_bgm": snr_metrics["possible_bgm"],
+                    "snr_measured_on": "raw_chunk",
                     "text": "",
                     "chars_per_sec": 0.0,
                     "category": "",
@@ -713,6 +807,43 @@ def main():
             else:
                 edge_metrics = {key: computed_edges[key] for key in _EDGE_METRIC_KEYS}
 
+            if can_keep_phase2_telemetry and old.get("snr_measured_on") is not None:
+                snr_fields = {
+                    "noise_floor_db": old.get("noise_floor_db"),
+                    "speech_rms_db": old.get("speech_rms_db"),
+                    "snr_db": old.get("snr_db"),
+                    "possible_bgm": bool(old.get("possible_bgm", False)),
+                    "snr_measured_on": old.get("snr_measured_on"),
+                }
+            else:
+                raw_applied_gain = (
+                    old.get("applied_gain_db") if can_keep_phase2_telemetry else None
+                )
+                applied_gain_val: Optional[float] = None
+                if raw_applied_gain is not None:
+                    try:
+                        parsed_gain = float(raw_applied_gain)
+                        if math.isfinite(parsed_gain) and parsed_gain != 0.0:
+                            applied_gain_val = parsed_gain
+                    except (TypeError, ValueError):
+                        applied_gain_val = None
+
+                if applied_gain_val is not None:
+                    snr_input = data * (10.0 ** (-applied_gain_val / 20.0))
+                    snr_measured_on = "normalized_slice_gain_reverted"
+                else:
+                    snr_input = data
+                    snr_measured_on = "normalized_slice"
+
+                snr_metrics = estimate_audio_snr(snr_input, file_sampling_rate)
+                snr_fields = {
+                    "noise_floor_db": snr_metrics["noise_floor_db"],
+                    "speech_rms_db": snr_metrics["speech_rms_db"],
+                    "snr_db": snr_metrics["snr_db"],
+                    "possible_bgm": snr_metrics["possible_bgm"],
+                    "snr_measured_on": snr_measured_on,
+                }
+
             fresh_base = {
                 "id": old.get("id") if old.get("id") is not None else idx,
                 "filename": s_path.name,
@@ -728,6 +859,10 @@ def main():
                 "raw_rms_db": _select_phase2_field(old, "raw_rms_db", stats["rms_db"], can_keep_phase2_telemetry),
                 "raw_peak_db": _select_phase2_field(old, "raw_peak_db", stats["peak_db"], can_keep_phase2_telemetry),
                 "applied_gain_db": _select_phase2_field(old, "applied_gain_db", 0.0, can_keep_phase2_telemetry),
+                "normalization_method": _select_phase2_field(old, "normalization_method", None, can_keep_phase2_telemetry),
+                "source_group_gain_db": _select_phase2_field(old, "source_group_gain_db", None, can_keep_phase2_telemetry),
+                "peak_limiter_trim_db": _select_phase2_field(old, "peak_limiter_trim_db", None, can_keep_phase2_telemetry),
+                **snr_fields,
                 "text": "",
                 "chars_per_sec": 0.0,
                 "category": "",
@@ -759,10 +894,132 @@ def main():
     if not args.skip_slicing:
         data = None
         chunks = None
+        chunk_audio = None
+        faded_audio = None
+        norm_audio = None
     if slicer is not None:
         slicer.release()
         slicer = None
     gc.collect()
+
+    # --------------------------------------------------------------------------
+    # STEP 1.5: OPTIONAL NEURAL SPEAKER PURITY VERIFICATION (BEFORE WHISPER ASR)
+    # --------------------------------------------------------------------------
+    def _resolve_ref_path(raw_item: Any) -> Path:
+        p = Path(str(raw_item))
+        if p.is_absolute():
+            return p
+        if p.is_file():
+            return p.resolve()
+        return (VOICE_ROOT / p).resolve()
+
+    if speaker_verify_enabled and metadata_records:
+        print("\n>>> STEP 1.5: Running Speaker Purity Verification...")
+        raw_ref_audio = args.speaker_ref if args.speaker_ref else (sv_cfg.get("reference_audio") or [])
+        raw_ref_slices = sv_cfg.get("reference_slices") or []
+        raw_neg_audio = sv_cfg.get("negative_reference_audio") or []
+
+        ref_paths: List[Path] = []
+        seen_refs: set[str] = set()
+        for item in raw_ref_audio:
+            if not item:
+                continue
+            rp = _resolve_ref_path(item)
+            if not rp.is_file():
+                print(f"    [!] Warning: Speaker reference_audio not found: {rp}")
+            key = str(rp)
+            if key not in seen_refs:
+                seen_refs.add(key)
+                ref_paths.append(rp)
+        for item in raw_ref_slices:
+            if not item:
+                continue
+            p = Path(str(item))
+            rp = p if p.is_absolute() else (slices_dir / p).resolve()
+            if not rp.is_file():
+                print(f"    [!] Warning: Speaker reference_slices not found: {rp}")
+            key = str(rp)
+            if key not in seen_refs:
+                seen_refs.add(key)
+                ref_paths.append(rp)
+
+        neg_paths: List[Path] = []
+        for item in raw_neg_audio:
+            if not item:
+                continue
+            np_path = _resolve_ref_path(item)
+            if not np_path.is_file():
+                print(f"    [!] Warning: Speaker negative_reference_audio not found: {np_path}")
+            neg_paths.append(np_path)
+
+        sv_runtime_cfg = dict(sv_cfg)
+        sv_runtime_cfg["device"] = (
+            "cpu"
+            if args.retag_only
+            else (args.device or sv_cfg.get("device") or device)
+        )
+        verifier = SpeakerPurityVerifier(cfg=sv_runtime_cfg, cache_dir=slicer_output_dir)
+        try:
+            centroid_ready = verifier.resolve_reference_centroid(
+                ref_paths,
+                neg_paths,
+                retag_only=args.retag_only,
+            )
+            if centroid_ready:
+                purity_counts: Dict[str, int] = {}
+                for rec in tqdm(metadata_records, desc="    Verifying speaker purity"):
+                    prov = rec.get("provenance") if isinstance(rec.get("provenance"), dict) else {}
+                    sv_res = verifier.verify_slice(
+                        Path(rec["absolute_path"]),
+                        prov.get("audio_sha256"),
+                        retag_only=args.retag_only,
+                    )
+                    rec["speaker_similarity"] = sv_res["speaker_similarity"]
+                    rec["speaker_margin"] = sv_res["speaker_margin"]
+                    rec["speaker_purity"] = sv_res["speaker_purity"]
+                    purity_label = str(sv_res["speaker_purity"])
+                    purity_counts[purity_label] = purity_counts.get(purity_label, 0) + 1
+                verifier.save_cache()
+                summary_str = ", ".join(f"{k}={v}" for k, v in sorted(purity_counts.items()))
+                print(f"    [+] Speaker purity summary: {summary_str}")
+            else:
+                reason = verifier.unavailable_reason or "no valid reference centroid available"
+                print(f"    [!] Speaker verification unavailable ({reason}); marking slices as 'unknown'.")
+                unknown_defaults = unknown_speaker_result()
+                for rec in metadata_records:
+                    rec["speaker_similarity"] = unknown_defaults["speaker_similarity"]
+                    rec["speaker_margin"] = unknown_defaults["speaker_margin"]
+                    rec["speaker_purity"] = unknown_defaults["speaker_purity"]
+        finally:
+            verifier.release()
+    elif metadata_records:
+        unknown_defaults = unknown_speaker_result()
+        for rec in metadata_records:
+            rec["speaker_similarity"] = unknown_defaults["speaker_similarity"]
+            rec["speaker_margin"] = unknown_defaults["speaker_margin"]
+            rec["speaker_purity"] = unknown_defaults["speaker_purity"]
+
+    skipped_mismatch_indices: set[int] = set()
+    if (
+        speaker_verify_enabled
+        and not args.skip_transcribe
+        and not args.retag_only
+        and enforce_reject_on_mismatch
+        and bool(sv_cfg.get("skip_asr_on_mismatch", True))
+    ):
+        for i, rec in enumerate(metadata_records):
+            if rec.get("speaker_purity") == "mismatch" and not has_asr_flags[i]:
+                skipped_mismatch_indices.add(i)
+                rec_lang = _resolve_record_language(rec, language)
+                rec["asr_diagnostics"] = _empty_asr_diagnostics(
+                    float(rec.get("duration_sec", 0.0)),
+                    language=rec_lang,
+                )
+        if skipped_mismatch_indices:
+            print(
+                f"[i] Skipping Whisper ASR for {len(skipped_mismatch_indices)} "
+                "speaker-mismatch slice(s) (skip_asr_on_mismatch=true)."
+            )
 
     # --------------------------------------------------------------------------
     # STEP 3: HARDENED WHISPER ASR (INCREMENTAL & CACHE-AWARE)
@@ -770,7 +1027,10 @@ def main():
     indices_to_transcribe = [
         i
         for i, reused in enumerate(has_asr_flags)
-        if not args.skip_transcribe and not args.retag_only and not reused
+        if not args.skip_transcribe
+        and not args.retag_only
+        and not reused
+        and i not in skipped_mismatch_indices
     ]
     reused_count = sum(1 for flag in has_asr_flags if flag)
     if reused_count:
@@ -859,8 +1119,8 @@ def main():
 
         evaluate_corpus_rate_outliers(metadata_records, cfg=config)
 
-        for rec, has_asr, rec_lang in zip(metadata_records, has_asr_flags, rec_langs):
-            if has_asr or args.retag_only:
+        for idx, (rec, has_asr, rec_lang) in enumerate(zip(metadata_records, has_asr_flags, rec_langs)):
+            if has_asr or args.retag_only or idx in skipped_mismatch_indices:
                 rec["qc"] = evaluate_slice_qc(
                     rec,
                     cfg=config,
@@ -882,8 +1142,8 @@ def main():
             bin_labels=bin_labels,
         )
 
-        for rec, has_asr, rec_lang in zip(metadata_records, has_asr_flags, rec_langs):
-            if has_asr or args.retag_only:
+        for idx, (rec, has_asr, rec_lang) in enumerate(zip(metadata_records, has_asr_flags, rec_langs)):
+            if has_asr or args.retag_only or idx in skipped_mismatch_indices:
                 canonical_text = str(rec["asr_diagnostics"].get("canonical_text") or "")
                 rec["vocal_expression"] = classifier.classify_rich(
                     canonical_text,
