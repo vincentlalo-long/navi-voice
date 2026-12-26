@@ -135,26 +135,8 @@ See [docs/tts_benchmark.md](docs/tts_benchmark.md) for paired comparisons, Blind
 
 ---
 
-## Slicer Selection Summary (Phase 2)
-
-Benchmarked on 3.42 hours (12,301 s) of continuous dialogue ([full report & charts](reports/benchmarks/benchmark_report.md), [whitepaper](docs/slice.pdf)):
-
-| Slicer | Mechanism | CBR (Clean+Safe) | Golden [2–10 s] | RTF | Role |
-| :--- | :--- | :---: | :---: | :---: | :--- |
-| **`energy`** | RMS hysteresis (`-38 dB`) + zero-crossing + 5 ms fade | **99.3%** | **95.6%** | 0.00138 | **Default** for clean dialogue TTS |
-| **`silero`** | Neural LSTM VAD | 97.5% | 89.8% | 0.01966 | Unvoiced-consonant / low-SNR fallback |
-| **`webrtc`** | Sub-band GMM VAD (16 kHz) | 88.8% | 88.0% | **0.00107** | Fastest CPU baseline |
-| **`hybrid`** | Whisper macro-clauses + DSP energy-dip snap | 88.1% | 92.9% | 0.02592 | Semantic clause option |
-| **`whisper`** | Faster-Whisper word timestamps | 78.4% | 94.6% | 0.02970 | Semantic baseline |
-
----
-
-## Verification & Tests
+## Tests
 
 ```bash
-# Full unit & integration test suite
 .venv/bin/python -m unittest discover -s tests -p "test_*.py"
-
-# Multi-slicer Phase 2 benchmark
-.venv/bin/python scripts/run_benchmark.py --slicers energy silero webrtc whisper hybrid
 ```
