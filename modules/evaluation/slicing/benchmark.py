@@ -179,13 +179,22 @@ class SlicingBenchmarkSuite:
                 + ", ".join(name for name, _ in failures)
             )
 
+        def _portable_input_path(path: Path) -> str:
+            resolved = Path(path).resolve()
+            for root in (Path.cwd().resolve(), Path(__file__).resolve().parents[3]):
+                try:
+                    return resolved.relative_to(root).as_posix()
+                except ValueError:
+                    continue
+            return resolved.name
+
         # Provenance is part of the deliverable: a result without input identity,
         # device and dependency versions cannot be reproduced or compared later.
         total_audio_sec = next(iter(results.values())).get("total_audio_sec", 0.0) if results else 0.0
         self._run_meta = {
             "generated_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             "evaluation_phase": "Phase 2: Audio Slicing & Boundary Segmentation",
-            "input_files": [str(p) for p in audio_files],
+            "input_files": [_portable_input_path(p) for p in audio_files],
             "input_file_count": len(audio_files),
             "sample_seconds": sample_seconds,
             "total_audio_sec": round(total_audio_sec, 2),
