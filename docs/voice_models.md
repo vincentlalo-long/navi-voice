@@ -3,19 +3,19 @@
 Catalog of the fine-tuned **Style-BERT-VITS2 (`JP-Extra`)** character voice models produced with this pipeline, their training datasets, and observed 5-axis benchmark metrics.
 
 > [!NOTE]
-> Raw audio, processed datasets, private character profiles, and trained weights (`.safetensors`, `style_vectors.npy`) are intentionally gitignored and stored locally / privately on Kaggle.
+> Raw audio, processed datasets, and private character profiles are gitignored. Trained checkpoint bundles (`.safetensors`, `config.json`, `style_vectors.npy`) are hosted on Hugging Face Hub (linked below).
 
 ---
 
 ## 1. Model Inventory
 
-All checkpoints use **Style-BERT-VITS2 (`JP-Extra`)** at `44.1 kHz` mono, single default `Neutral` style, trained on Kaggle NVIDIA Tesla T4 (`batch_size=4`).
+All checkpoints use **[Style-BERT-VITS2 (`JP-Extra`)](https://github.com/litagin02/Style-Bert-VITS2)** (`44.1 kHz` mono, single default `Neutral` style) with [`ku-nlp/deberta-v2-large-japanese-char-wwm`](https://huggingface.co/ku-nlp/deberta-v2-large-japanese-char-wwm), trained on Kaggle NVIDIA Tesla T4 (`batch_size=4`).
 
-| Model ID | Character | Checkpoint | Epochs / Steps | Training Set (Exported `esd.list`) | Audio Prep | Prompt Suite |
-| :--- | :--- | :--- | :---: | :--- | :--- | :--- |
-| **`kurisu`** | Makise Kurisu | `kurisu_e20_s8340.safetensors` | 20 / 8,340 | `GOLD` — 1,657 utterances (`126.4 min`) | `energy` slicer, 5 ms fade, Peak `-1.0 dBFS`, 44.1 kHz mono | [kurisu.jsonl](../configs/tts_benchmark/kurisu.jsonl) + 40 held-out clips |
-| **`mikoto`** | Misaka Mikoto | `mikoto_e60_s4440.safetensors` | 60 / 4,440 | `GOLD+SILVER` — 288 utterances (`18.4 min`) | `energy` slicer, 5 ms fade, Peak `-1.0 dBFS`, 44.1 kHz mono | [mikoto.jsonl](../configs/tts_benchmark/mikoto.jsonl) (100 authored) |
-| **`haruhi`** | Suzumiya Haruhi | `haruhi_e30_s7650.safetensors` | 30 / 7,650 | `GOLD` — 1,009 utterances (`87.1 min`) | `energy` slicer, polyphase `22.05→44.1 kHz`, 5 ms fade, Peak `-1.0 dBFS` | [haruhi.jsonl](../configs/tts_benchmark/haruhi.jsonl) (100 authored) |
+| Model ID | Character | Hugging Face Hub | Checkpoint | Epochs / Steps | Training Set (Exported `esd.list`) | Audio Prep | Prompt Suite |
+| :--- | :--- | :--- | :--- | :---: | :--- | :--- | :--- |
+| **`kurisu`** | Makise Kurisu | [vincentlalo/amadeus-kurisu-sbv2](https://huggingface.co/vincentlalo/amadeus-kurisu-sbv2) | `kurisu_e20_s8340.safetensors` | 20 / 8,340 | `GOLD` — 1,657 utterances (`126.4 min`) | `energy` slicer, 5 ms fade, Peak `-1.0 dBFS`, 44.1 kHz mono | [kurisu.jsonl](../configs/tts_benchmark/kurisu.jsonl) + 40 held-out clips |
+| **`mikoto`** | Misaka Mikoto | [vincentlalo/amadeus-mikoto-sbv2](https://huggingface.co/vincentlalo/amadeus-mikoto-sbv2) | `mikoto_e60_s4440.safetensors` | 60 / 4,440 | `GOLD+SILVER` — 288 utterances (`18.4 min`) | `energy` slicer, 5 ms fade, Peak `-1.0 dBFS`, 44.1 kHz mono | [mikoto.jsonl](../configs/tts_benchmark/mikoto.jsonl) (100 authored) |
+| **`haruhi`** | Suzumiya Haruhi | [vincentlalo/amadeus-haruhi-sbv2](https://huggingface.co/vincentlalo/amadeus-haruhi-sbv2) | `haruhi_e30_s7650.safetensors` | 30 / 7,650 | `GOLD` — 1,009 utterances (`87.1 min`) | `energy` slicer, polyphase `22.05→44.1 kHz`, 5 ms fade, Peak `-1.0 dBFS` | [haruhi.jsonl](../configs/tts_benchmark/haruhi.jsonl) (100 authored) |
 
 Each checkpoint bundle consists of:
 - `<character>_e<epoch>_s<step>.safetensors` — model weights (~240 MB)
@@ -27,9 +27,9 @@ Each checkpoint bundle consists of:
 ## 2. Observed 5-Axis TTS Benchmark Summary
 
 Measured on an **NVIDIA RTX 4060 Laptop GPU (8 GB VRAM)** using `scripts/run_tts_benchmark.py` with:
-- **ASR:** `faster-whisper large-v3` + `pyopenjtalk` Japanese reading normalization
-- **Speaker Similarity:** `microsoft/wavlm-base-plus-sv` (cosine similarity against 30-clip target centroid; `Spk Margin` = target centroid SIM minus max rival centroid SIM)
-- **Naturalness:** `UTMOSv2` + `Audiobox Aesthetics` (`PQ` / `CE`) on matched per-bucket subset (2 prompts/bucket)
+- **ASR:** [`faster-whisper`](https://github.com/SYSTRAN/faster-whisper) (`large-v3`) + `pyopenjtalk` Japanese reading normalization
+- **Speaker Similarity:** [`microsoft/wavlm-base-plus-sv`](https://huggingface.co/microsoft/wavlm-base-plus-sv) (cosine similarity against 30-clip target centroid; `Spk Margin` = target centroid SIM minus max rival centroid SIM)
+- **Naturalness:** [`UTMOSv2`](https://github.com/sarulab-speech/UTMOSv2) + [`audiobox-aesthetics`](https://github.com/facebookresearch/audiobox-aesthetics) (`PQ` / `CE`) on matched per-bucket subset (2 prompts/bucket)
 
 | Suite / Candidate | Eval | CER Surf ↓ | CER Read ↓ | Fail >50% ↓ | SIM-cent ↑ | Spk Margin ↑ | UTMOSv2 ↑ | ABX PQ ↑ | F0 Med (Hz) | F0 IQR (st) | Clip % ↓ | RTF Med ↓ | Peak VRAM |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
