@@ -13,9 +13,9 @@ All checkpoints use **[Style-BERT-VITS2 (`JP-Extra`)](https://github.com/litagin
 
 | Model ID | Character | Hugging Face Hub | Checkpoint | Epochs / Steps | Training Set (Exported `esd.list`) | Audio Prep | Prompt Suite |
 | :--- | :--- | :--- | :--- | :---: | :--- | :--- | :--- |
-| **`kurisu`** | Makise Kurisu | [vincentlalo/amadeus-kurisu-sbv2](https://huggingface.co/vincentlalo/amadeus-kurisu-sbv2) | `kurisu_e20_s8340.safetensors` | 20 / 8,340 | `GOLD` — 1,657 utterances (`126.4 min`) | `energy` slicer, 5 ms fade, Peak `-1.0 dBFS`, 44.1 kHz mono | [kurisu.jsonl](../configs/tts_benchmark/kurisu.jsonl) + 40 held-out clips |
-| **`mikoto`** | Misaka Mikoto | [vincentlalo/amadeus-mikoto-sbv2](https://huggingface.co/vincentlalo/amadeus-mikoto-sbv2) | `mikoto_e60_s4440.safetensors` | 60 / 4,440 | `GOLD+SILVER` — 288 utterances (`18.4 min`) | `energy` slicer, 5 ms fade, Peak `-1.0 dBFS`, 44.1 kHz mono | [mikoto.jsonl](../configs/tts_benchmark/mikoto.jsonl) (100 authored) |
-| **`haruhi`** | Suzumiya Haruhi | [vincentlalo/amadeus-haruhi-sbv2](https://huggingface.co/vincentlalo/amadeus-haruhi-sbv2) | `haruhi_e30_s7650.safetensors` | 30 / 7,650 | `GOLD` — 1,009 utterances (`87.1 min`) | `energy` slicer, polyphase `22.05→44.1 kHz`, 5 ms fade, Peak `-1.0 dBFS` | [haruhi.jsonl](../configs/tts_benchmark/haruhi.jsonl) (100 authored) |
+| **`kurisu`** | Makise Kurisu | [vincentlalo/makise-kurisu-sbv2](https://huggingface.co/vincentlalo/makise-kurisu-sbv2) | `kurisu_e20_s8340.safetensors` | 20 / 8,340 | `GOLD` — 1,657 utterances (`126.4 min`) | `energy` slicer, 5 ms fade, Peak `-1.0 dBFS`, 44.1 kHz mono | [kurisu.jsonl](../configs/tts_benchmark/kurisu.jsonl) + 40 held-out clips |
+| **`mikoto`** | Misaka Mikoto | [vincentlalo/misaka-mikoto-sbv2](https://huggingface.co/vincentlalo/misaka-mikoto-sbv2) | `mikoto_e60_s4440.safetensors` | 60 / 4,440 | `GOLD+SILVER` — 288 utterances (`18.4 min`) | `energy` slicer, 5 ms fade, Peak `-1.0 dBFS`, 44.1 kHz mono | [mikoto.jsonl](../configs/tts_benchmark/mikoto.jsonl) (100 authored) |
+| **`haruhi`** | Suzumiya Haruhi | [vincentlalo/suzumiya-haruhi-sbv2](https://huggingface.co/vincentlalo/suzumiya-haruhi-sbv2) | `haruhi_e30_s7650.safetensors` | 30 / 7,650 | `GOLD` — 1,009 utterances (`87.1 min`) | `energy` slicer, polyphase `22.05→44.1 kHz`, 5 ms fade, Peak `-1.0 dBFS` | [haruhi.jsonl](../configs/tts_benchmark/haruhi.jsonl) (100 authored) |
 
 Each checkpoint bundle consists of:
 - `<character>_e<epoch>_s<step>.safetensors` — model weights (~240 MB)
