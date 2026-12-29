@@ -23,6 +23,10 @@ def _fmt_num(val: Optional[float], digits: int = 3) -> str:
     return f"{val:.{digits}f}" if isinstance(val, (int, float)) else "N/A"
 
 
+def _fmt_delta(val: Optional[float], digits: int = 3) -> str:
+    return f"{val:+.{digits}f}" if isinstance(val, (int, float)) else "N/A"
+
+
 def _fmt_plain_pct(val: Optional[float]) -> str:
     return f"{val:.1f}%" if isinstance(val, (int, float)) else "N/A"
 
@@ -31,9 +35,11 @@ def render_markdown_report(result: Dict[str, Any], meta: Dict[str, Any]) -> str:
     """Render a 5-axis TTS benchmark result dict into Markdown tables."""
     backends = result.get("backends", {})
     asr_info = backends.get("asr", {})
+    sec_asr_info = backends.get("secondary_asr", {})
     sim_info = backends.get("speaker_sim", {})
     utmos_info = backends.get("utmosv2", {})
     aes_info = backends.get("audiobox_aesthetics", {})
+    ref_baseline = result.get("reference_quality_baseline")
 
     lines: List[str] = [
         "# TTS Voice Model Benchmark Report",
@@ -46,19 +52,32 @@ def render_markdown_report(result: Dict[str, Any], meta: Dict[str, Any]) -> str:
         f"| `suite_path` | `{result.get('suite_path')}` |",
         f"| `suite_size` | `{result.get('suite_size')}` utterances |",
         f"| `centroid_wav_count` | `{result.get('centroid_wav_count')}` clips |",
-        f"| `asr_backend` | `{'enabled (' + str(asr_info.get('model_size')) + ')' if asr_info.get('enabled') else 'skipped'}` (JP reading: `{asr_info.get('reading_backend')}`) |",
+    ]
+    if result.get("cohort_wav_count"):
+        lines.append(f"| `cohort_wav_count` | `{result.get('cohort_wav_count')}` clips |")
+    lines.append(
+        f"| `asr_backend` | `{'enabled (' + str(asr_info.get('model_size')) + ')' if asr_info.get('enabled') else 'skipped'}` (JP reading: `{asr_info.get('reading_backend')}`) |"
+    )
+    if sec_asr_info:
+        sec_status = (
+            f"enabled ({sec_asr_info.get('backend')})"
+            if sec_asr_info.get("available")
+            else f"unavailable ({sec_asr_info.get('reason')})"
+        )
+        lines.append(f"| `secondary_asr` | `{sec_status}` |")
+    lines.extend([
         f"| `speaker_sim_backend` | `{sim_info.get('backend')}` ({sim_info.get('model_id') or sim_info.get('reason')}) |",
         f"| `utmosv2` | `{'enabled' if utmos_info.get('available') else 'unavailable'}` ({utmos_info.get('reason') or 'ready'}) |",
         f"| `audiobox_aesthetics` | `{'enabled' if aes_info.get('available') else 'unavailable'}` ({aes_info.get('reason') or 'ready'}) |",
-        f"| `python` | `{meta['python']}` on `{meta['platform']}` |",
-        "",
-        "---",
-        "",
-        "## 1. Overall Leaderboard (Axes 1–3)",
-        "",
-        "| Model | Eval / Exp | CER Surface ↓ | CER Reading (JP) ↓ | Fail >50% ↓ | SIM-ref ↑ | SIM-centroid ↑ | Speaker margin ↑ | UTMOSv2 ↑ | Audiobox PQ ↑ | Audiobox CE ↑ |",
-        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
-    ]
+    ])
+    if isinstance(ref_baseline, dict):
+        lines.append(
+            f"| `reference_quality_baseline` | `source={ref_baseline.get('source')}` "
+            f"(n={ref_baseline.get('n_scored')}, UTMOSv2={_fmt_num(ref_baseline.get('utmosv2_mean'), 3)}, "
+            f"PQ={_fmt_num(ref_baseline.get('audiobox_pq_mean'), 2)}, "
+            f"CE={_fmt_num(ref_baseline.get('audiobox_ce_mean'), 2)}) |"
+        )
+    lines.append(f"| `python` | `{meta['python']}` on `{meta['platform']}` |")
 
     entries: List[Tuple[str, Dict[str, Any]]] = []
     if isinstance(result.get("ground_truth"), dict):
@@ -66,20 +85,102 @@ def render_markdown_report(result: Dict[str, Any], meta: Dict[str, Any]) -> str:
     for m in result.get("models", []):
         entries.append((str(m["model"]), m))
 
+    has_sec_asr = any(
+        entry["overall"].get("cer_reading_secondary_micro") is not None
+        or entry["overall"].get("cer_reading_max_micro") is not None
+        for _, entry in entries
+    )
+    has_asnorm = any(
+        entry["overall"].get("sim_centroid_asnorm_mean") is not None
+        for _, entry in entries
+    )
+
+    sec1_headers = [
+        "Model",
+        "Eval / Exp",
+        "CER Surface ↓",
+        "CER Reading (JP) ↓",
+    ]
+    if has_sec_asr:
+        sec1_headers.extend(["CER Read (2nd) ↓", "CER Read (Max) ↓", "ASR Disagree ↓"])
+    sec1_headers.extend([
+        "Fail >50% ↓",
+        "SIM-ref ↑",
+        "SIM-centroid ↑",
+        "Speaker margin ↑",
+    ])
+    if has_asnorm:
+        sec1_headers.extend(["SIM AS-Norm ↑", "Margin AS-Norm ↑"])
+    sec1_headers.extend([
+        "UTMOSv2 ↑",
+        "UTMOSv2 Δ",
+        "Audiobox PQ ↑",
+        "Audiobox CE ↑",
+    ])
+
+    lines.extend([
+        "",
+        "---",
+        "",
+        "## 1. Overall Leaderboard (Axes 1–3)",
+        "",
+        "| " + " | ".join(sec1_headers) + " |",
+        "| :--- | " + " | ".join([":---:"] * (len(sec1_headers) - 1)) + " |",
+    ])
+
     for label, entry in entries:
         ov = entry["overall"]
-        lines.append(
-            f"| {label} | {ov['n_evaluated']}/{ov['n_expected']} | "
-            f"{_fmt_pct(ov.get('cer_surface_micro'))} | "
-            f"{_fmt_pct(ov.get('cer_reading_micro'))} | "
-            f"{_fmt_pct(ov.get('fail_rate_gt50'))} | "
-            f"{_fmt_num(ov.get('sim_ref_mean'), 3)} | "
-            f"{_fmt_num(ov.get('sim_centroid_mean'), 3)} | "
-            f"{_fmt_num(ov.get('speaker_margin_mean'), 3)} | "
-            f"{_fmt_num(ov.get('utmosv2_mean'), 3)} | "
-            f"{_fmt_num(ov.get('audiobox_pq_mean'), 2)} | "
-            f"{_fmt_num(ov.get('audiobox_ce_mean'), 2)} |"
+        row_cells = [
+            label,
+            f"{ov['n_evaluated']}/{ov['n_expected']}",
+            _fmt_pct(ov.get("cer_surface_micro")),
+            _fmt_pct(ov.get("cer_reading_micro")),
+        ]
+        if has_sec_asr:
+            row_cells.extend([
+                _fmt_pct(ov.get("cer_reading_secondary_micro")),
+                _fmt_pct(ov.get("cer_reading_max_micro")),
+                _fmt_pct(ov.get("asr_disagreement_rate")),
+            ])
+        row_cells.extend([
+            _fmt_pct(ov.get("fail_rate_gt50")),
+            _fmt_num(ov.get("sim_ref_mean"), 3),
+            _fmt_num(ov.get("sim_centroid_mean"), 3),
+            _fmt_num(ov.get("speaker_margin_mean"), 3),
+        ])
+        if has_asnorm:
+            row_cells.extend([
+                _fmt_num(ov.get("sim_centroid_asnorm_mean"), 3),
+                _fmt_num(ov.get("speaker_margin_asnorm_mean"), 3),
+            ])
+        utmos_delta_cell = (
+            "ref"
+            if label == "**Original recordings**" and ov.get("utmosv2_mean") is not None
+            else _fmt_delta(ov.get("utmosv2_delta"), 3)
         )
+        row_cells.extend([
+            _fmt_num(ov.get("utmosv2_mean"), 3),
+            utmos_delta_cell,
+            _fmt_num(ov.get("audiobox_pq_mean"), 2),
+            _fmt_num(ov.get("audiobox_ce_mean"), 2),
+        ])
+        lines.append("| " + " | ".join(row_cells) + " |")
+
+    has_dtw = any(
+        entry["overall"].get("f0_corr_dtw_mean") is not None
+        or entry["overall"].get("f0_rmse_dtw_st_mean") is not None
+        for _, entry in entries
+    )
+    sec2_headers = [
+        "Model",
+        "F0 Median (Hz)",
+        "F0 IQR (st)",
+        "|ΔF0| vs GT (st) ↓",
+        "F0 IQR Ratio (~1.0)",
+    ]
+    if has_dtw:
+        sec2_headers.extend(["F0 DTW r ↑", "F0 DTW RMSE (st) ↓"])
+    sec2_headers.extend(["Dur Ratio (~1.0)", "Boundary Clean % ↑", "Clipping % ↓"])
 
     lines.extend([
         "",
@@ -87,20 +188,29 @@ def render_markdown_report(result: Dict[str, Any], meta: Dict[str, Any]) -> str:
         "",
         "## 2. Prosody & DSP Fidelity (Axis 4)",
         "",
-        "| Model | F0 Median (Hz) | F0 IQR (st) | |ΔF0| vs GT (st) ↓ | F0 IQR Ratio (~1.0) | Dur Ratio (~1.0) | Boundary Clean % ↑ | Clipping % ↓ |",
-        "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |",
+        "| " + " | ".join(sec2_headers) + " |",
+        "| :--- | " + " | ".join([":---:"] * (len(sec2_headers) - 1)) + " |",
     ])
     for label, entry in entries:
         ov = entry["overall"]
-        lines.append(
-            f"| {label} | {_fmt_num(ov.get('f0_median_hz_mean'), 1)} | "
-            f"{_fmt_num(ov.get('f0_iqr_st_mean'), 2)} | "
-            f"{_fmt_num(ov.get('delta_f0_st_abs_mean'), 2)} | "
-            f"{_fmt_num(ov.get('f0_iqr_ratio_mean'), 2)} | "
-            f"{_fmt_num(ov.get('duration_ratio_mean'), 2)} | "
-            f"{_fmt_plain_pct(ov.get('clean_boundary_pct'))} | "
-            f"{_fmt_plain_pct(ov.get('clipping_pct'))} |"
-        )
+        row_cells = [
+            label,
+            _fmt_num(ov.get("f0_median_hz_mean"), 1),
+            _fmt_num(ov.get("f0_iqr_st_mean"), 2),
+            _fmt_num(ov.get("delta_f0_st_abs_mean"), 2),
+            _fmt_num(ov.get("f0_iqr_ratio_mean"), 2),
+        ]
+        if has_dtw:
+            row_cells.extend([
+                _fmt_num(ov.get("f0_corr_dtw_mean"), 3),
+                _fmt_num(ov.get("f0_rmse_dtw_st_mean"), 2),
+            ])
+        row_cells.extend([
+            _fmt_num(ov.get("duration_ratio_mean"), 2),
+            _fmt_plain_pct(ov.get("clean_boundary_pct")),
+            _fmt_plain_pct(ov.get("clipping_pct")),
+        ])
+        lines.append("| " + " | ".join(row_cells) + " |")
 
     lines.extend([
         "",

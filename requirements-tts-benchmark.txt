@@ -4,3 +4,5 @@ pyopenjtalk-dict==0.3.4.dev2
 # pyopenjtalk-dict 0.3.4.dev2 imports pkg_resources.
 setuptools<81
 transformers>=4.54,<5
+# Optional CPU-only independent Japanese secondary ASR (--secondary-asr reazonspeech-k2):
+# sherpa-onnx>=1.10.0

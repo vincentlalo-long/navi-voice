@@ -11,6 +11,9 @@ Covers:
 from .audio_metrics import (
     NaturalnessScorer,
     SpeakerSimilarityScorer,
+    center_and_normalize,
+    compute_as_norm_score,
+    compute_f0_dtw_alignment,
     compute_prosody_alignment,
     cosine_similarity,
     evaluate_audio_dsp,
@@ -31,7 +34,9 @@ from .suite import (
 )
 from .text_metrics import (
     CachedEvalTranscriber,
+    CachedReazonSpeechK2Transcriber,
     compute_intelligibility_metrics,
+    extract_jp_accent_phrases,
     is_pyopenjtalk_available,
     levenshtein_counts,
     normalize_for_eval,
@@ -40,15 +45,20 @@ from .text_metrics import (
 
 __all__ = [
     "CachedEvalTranscriber",
+    "CachedReazonSpeechK2Transcriber",
     "JAPANESE_STRESS_PROMPTS",
     "ModelEvalSpec",
     "NaturalnessScorer",
     "SpeakerSimilarityScorer",
     "build_eval_suite_from_processed",
+    "center_and_normalize",
+    "compute_as_norm_score",
+    "compute_f0_dtw_alignment",
     "compute_intelligibility_metrics",
     "compute_prosody_alignment",
     "cosine_similarity",
     "evaluate_audio_dsp",
+    "extract_jp_accent_phrases",
     "generate_blind_ab_html",
     "is_pyopenjtalk_available",
     "l2_normalize",

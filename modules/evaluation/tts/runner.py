@@ -13,15 +13,20 @@ import numpy as np
 from .audio_metrics import (
     NaturalnessScorer,
     SpeakerSimilarityScorer,
+    center_and_normalize,
+    compute_as_norm_score,
+    compute_f0_dtw_alignment,
     compute_prosody_alignment,
     cosine_similarity,
     evaluate_audio_dsp,
 )
 from .suite import load_eval_suite
 from .paired import compare_models
+from modules.enrichment.lang_profiles import normalize_language_code
 from modules.enrichment.schema import compute_file_sha256
 from .text_metrics import (
     CachedEvalTranscriber,
+    CachedReazonSpeechK2Transcriber,
     compute_intelligibility_metrics,
     is_pyopenjtalk_available,
 )
@@ -124,6 +129,41 @@ def _aggregate_item_rows(
     )
     cer_reading_micro = round(read_edits / read_ref_len, 6) if read_ref_len > 0 else None
 
+    read_edits_sec = sum(
+        int(r["reading_edits_secondary"])
+        for r in present
+        if r.get("reading_edits_secondary") is not None
+    )
+    read_ref_len_sec = sum(
+        int(r["reading_ref_len_secondary"])
+        for r in present
+        if r.get("reading_ref_len_secondary") is not None
+    )
+    cer_reading_secondary_micro = (
+        round(read_edits_sec / read_ref_len_sec, 6) if read_ref_len_sec > 0 else None
+    )
+
+    read_edits_max = sum(
+        int(r["reading_edits_max"])
+        for r in present
+        if r.get("reading_edits_max") is not None
+    )
+    read_ref_len_max = sum(
+        int(r["reading_ref_len_max"])
+        for r in present
+        if r.get("reading_ref_len_max") is not None
+    )
+    cer_reading_max_micro = (
+        round(read_edits_max / read_ref_len_max, 6) if read_ref_len_max > 0 else None
+    )
+
+    disagree_rows = [r for r in present if isinstance(r.get("asr_disagreement"), bool)]
+    asr_disagreement_rate = (
+        round(sum(1 for r in disagree_rows if r["asr_disagreement"]) / len(disagree_rows), 6)
+        if disagree_rows
+        else None
+    )
+
     wer_edits = sum(int(r["wer_edits"]) for r in present if r.get("wer_edits") is not None)
     wer_ref_len = sum(int(r["wer_ref_len"]) for r in present if r.get("wer_ref_len") is not None)
     wer_micro = round(wer_edits / wer_ref_len, 6) if wer_ref_len > 0 else None
@@ -162,14 +202,21 @@ def _aggregate_item_rows(
         "missing_count": total_expected - n_present,
         "missing_rate": (total_expected - n_present) / total_expected if total_expected else None,
         "speaker_margin_mean": _safe_mean([r.get("speaker_margin") for r in present]),
+        "speaker_margin_centered_mean": _safe_mean([r.get("speaker_margin_centered") for r in present]),
+        "speaker_margin_asnorm_mean": _safe_mean([r.get("speaker_margin_asnorm") for r in present]),
         "cer_surface_micro": cer_surface_micro,
         "cer_surface_macro": _safe_mean([r.get("cer_surface") for r in present]),
         "cer_reading_micro": cer_reading_micro,
         "cer_reading_macro": _safe_mean([r.get("cer_reading") for r in present]),
+        "cer_reading_secondary_micro": cer_reading_secondary_micro,
+        "cer_reading_max_micro": cer_reading_max_micro,
+        "asr_disagreement_rate": asr_disagreement_rate,
         "wer_micro": wer_micro,
         "fail_rate_gt50": fail_rate,
         "sim_ref_mean": _safe_mean([r.get("sim_ref") for r in present]),
         "sim_centroid_mean": _safe_mean([r.get("sim_centroid") for r in present]),
+        "sim_centroid_centered_mean": _safe_mean([r.get("sim_centroid_centered") for r in present]),
+        "sim_centroid_asnorm_mean": _safe_mean([r.get("sim_centroid_asnorm") for r in present]),
         "utmosv2_mean": _safe_mean([r.get("utmosv2") for r in present]),
         "audiobox_pq_mean": _safe_mean([r.get("audiobox_pq") for r in present]),
         "audiobox_pc_mean": _safe_mean([r.get("audiobox_pc") for r in present]),
@@ -181,6 +228,8 @@ def _aggregate_item_rows(
             [abs(r["delta_f0_st"]) for r in present if isinstance(r.get("delta_f0_st"), (int, float))]
         ),
         "f0_iqr_ratio_mean": _safe_mean([r.get("f0_iqr_ratio") for r in present]),
+        "f0_corr_dtw_mean": _safe_mean([r.get("f0_corr_dtw") for r in present]),
+        "f0_rmse_dtw_st_mean": _safe_mean([r.get("f0_rmse_dtw_st") for r in present]),
         "duration_ratio_mean": _safe_mean([r.get("duration_ratio") for r in present]),
         "energy_std_db_mean": _safe_mean([r.get("energy_std_db") for r in present]),
         "internal_pause_fraction_mean": _safe_mean([r.get("internal_pause_fraction") for r in present]),
@@ -210,9 +259,26 @@ def _evaluate_wav_batch(
     checkpoint_mb: Optional[float] = None,
     other_centroids: Optional[Dict[str, np.ndarray]] = None,
     naturalness_ids: Optional[set[str]] = None,
+    secondary_transcriber: Optional[CachedReazonSpeechK2Transcriber] = None,
+    cohort_embs: Optional[np.ndarray] = None,
+    cohort_mean: Optional[np.ndarray] = None,
+    as_norm_top_k: int = 20,
 ) -> Dict[str, Any]:
     per_utt: List[Dict[str, Any]] = []
     ref_emb_cache: Dict[str, Optional[np.ndarray]] = {}
+    centroid_centered = (
+        center_and_normalize(centroid_embedding, cohort_mean)
+        if centroid_embedding is not None and cohort_mean is not None
+        else None
+    )
+    other_centroids_centered = (
+        {
+            name: center_and_normalize(vector, cohort_mean)
+            for name, vector in (other_centroids or {}).items()
+        }
+        if cohort_mean is not None
+        else {}
+    )
 
     for item in suite:
         utt_id = str(item["utt_id"])
@@ -247,6 +313,19 @@ def _evaluate_wav_batch(
             continue
         row.update(dsp)
         row.update(compute_prosody_alignment(dsp, gt_dsp_by_utt.get(utt_id)))
+        gt_raw = item.get("gt_wav")
+        if isinstance(gt_raw, str) and gt_raw.strip() and Path(gt_raw).is_file():
+            row.update(
+                compute_f0_dtw_alignment(
+                    wav_path,
+                    Path(gt_raw),
+                    f0_min_hz=f0_min_hz,
+                    f0_max_hz=f0_max_hz,
+                )
+            )
+        else:
+            row["f0_corr_dtw"] = None
+            row["f0_rmse_dtw_st"] = None
 
         # System telemetry if provided
         for k in ("synth_sec", "rtf", "ttfa_ms", "peak_vram_mb"):
@@ -266,6 +345,32 @@ def _evaluate_wav_batch(
             row["asr_avg_logprob"] = asr_diag.get("avg_logprob")
             row.update(intel)
 
+        # Independent Secondary Japanese ASR (e.g., ReazonSpeech-k2 CPU)
+        if (
+            secondary_transcriber is not None
+            and secondary_transcriber.available
+            and normalize_language_code(lang) == "ja"
+        ):
+            hyp_sec = secondary_transcriber.transcribe(wav_path)
+            if hyp_sec is not None:
+                sec_intel = compute_intelligibility_metrics(text, hyp_sec, language=lang)
+                row["asr_hypothesis_secondary"] = hyp_sec
+                row["cer_surface_secondary"] = sec_intel["cer_surface"]
+                row["cer_reading_secondary"] = sec_intel["cer_reading"]
+                row["reading_edits_secondary"] = sec_intel["reading_edits"]
+                row["reading_ref_len_secondary"] = sec_intel["reading_ref_len"]
+                cer_pri = row.get("cer_reading")
+                cer_sec = sec_intel.get("cer_reading")
+                if isinstance(cer_pri, (int, float)) and isinstance(cer_sec, (int, float)):
+                    row["cer_reading_max"] = round(max(float(cer_pri), float(cer_sec)), 6)
+                    row["asr_disagreement"] = bool(abs(float(cer_pri) - float(cer_sec)) > 0.10)
+                    if float(cer_sec) >= float(cer_pri):
+                        row["reading_edits_max"] = sec_intel["reading_edits"]
+                        row["reading_ref_len_max"] = sec_intel["reading_ref_len"]
+                    else:
+                        row["reading_edits_max"] = row.get("reading_edits")
+                        row["reading_ref_len_max"] = row.get("reading_ref_len")
+
         # Axis 2: Speaker Similarity
         if sim_scorer.available:
             gen_emb = sim_scorer.extract_embedding(wav_path)
@@ -276,6 +381,48 @@ def _evaluate_wav_batch(
             if rivals and row["sim_centroid"] is not None:
                 row["sim_other_characters"] = rivals
                 row["speaker_margin"] = row["sim_centroid"] - max(rivals.values())
+
+            if gen_emb is not None and cohort_mean is not None and cohort_embs is not None:
+                gen_centered = center_and_normalize(gen_emb, cohort_mean)
+                row["sim_centroid_centered"] = cosine_similarity(gen_centered, centroid_centered)
+                row["sim_centroid_asnorm"] = (
+                    compute_as_norm_score(
+                        gen_emb,
+                        centroid_embedding,
+                        cohort_embs,
+                        top_k=as_norm_top_k,
+                    )
+                    if centroid_embedding is not None
+                    else None
+                )
+                if other_centroids_centered and row.get("sim_centroid_centered") is not None:
+                    rivals_centered = {
+                        name: cosine_similarity(gen_centered, vec)
+                        for name, vec in other_centroids_centered.items()
+                    }
+                    rivals_centered = {k: v for k, v in rivals_centered.items() if v is not None}
+                    if rivals_centered:
+                        row["speaker_margin_centered"] = round(
+                            float(row["sim_centroid_centered"]) - max(rivals_centered.values()),
+                            6,
+                        )
+                if other_centroids and row.get("sim_centroid_asnorm") is not None:
+                    rivals_asnorm = {
+                        name: compute_as_norm_score(
+                            gen_emb,
+                            vec,
+                            cohort_embs,
+                            top_k=as_norm_top_k,
+                        )
+                        for name, vec in other_centroids.items()
+                    }
+                    rivals_asnorm = {k: v for k, v in rivals_asnorm.items() if v is not None}
+                    if rivals_asnorm:
+                        row["speaker_margin_asnorm"] = round(
+                            float(row["sim_centroid_asnorm"]) - max(rivals_asnorm.values()),
+                            6,
+                        )
+
             ref_wav_str = item.get("ref_wav")
             if isinstance(ref_wav_str, str) and ref_wav_str.strip():
                 if ref_wav_str not in ref_emb_cache:
@@ -308,18 +455,34 @@ def _evaluate_wav_batch(
     }
 
 
+def _safe_delta(val: Any, ref: Any) -> Optional[float]:
+    if (
+        isinstance(val, (int, float))
+        and isinstance(ref, (int, float))
+        and math.isfinite(float(val))
+        and math.isfinite(float(ref))
+    ):
+        return round(float(val) - float(ref), 6)
+    return None
+
+
 def run_tts_benchmark(
     suite_path: Path,
     model_specs: Sequence[ModelEvalSpec],
     *,
     centroid_wavs: Optional[Sequence[Path]] = None,
     other_centroid_wavs: Optional[Dict[str, Sequence[Path]]] = None,
+    cohort_wavs: Optional[Sequence[Path]] = None,
+    as_norm_top_k: int = 20,
     seed: int = 42,
     skip_asr: bool = False,
     asr_model_size: str = "large-v3",
     asr_device: str = "cuda",
     asr_compute_type: str = "float16",
     asr_cache_path: Optional[Path] = None,
+    secondary_asr: str = "none",
+    secondary_asr_model_dir: Optional[Path] = None,
+    secondary_asr_cache_path: Optional[Path] = None,
     sim_backend: str = "auto",
     sim_model_id: Optional[str] = None,
     enable_utmosv2: bool = False,
@@ -328,6 +491,7 @@ def run_tts_benchmark(
     f0_min_hz: float = 75.0,
     f0_max_hz: float = 550.0,
     transcriber: Optional[CachedEvalTranscriber] = None,
+    secondary_transcriber: Optional[CachedReazonSpeechK2Transcriber] = None,
     sim_scorer: Optional[SpeakerSimilarityScorer] = None,
     nat_scorer: Optional[NaturalnessScorer] = None,
 ) -> Dict[str, Any]:
@@ -363,6 +527,19 @@ def run_tts_benchmark(
         )
         owns_transcriber = True
 
+    owns_secondary_transcriber = False
+    if secondary_transcriber is None and secondary_asr == "reazonspeech-k2":
+        resolved_sec_cache = secondary_asr_cache_path
+        if resolved_sec_cache is None and asr_cache_path is not None:
+            resolved_sec_cache = Path(asr_cache_path).with_name(
+                f"{Path(asr_cache_path).stem}_reazonspeech_k2.json"
+            )
+        secondary_transcriber = CachedReazonSpeechK2Transcriber(
+            cache_path=resolved_sec_cache,
+            model_dir=secondary_asr_model_dir,
+        )
+        owns_secondary_transcriber = True
+
     owns_sim = False
     if sim_scorer is None:
         sim_scorer = SpeakerSimilarityScorer(
@@ -395,7 +572,7 @@ def run_tts_benchmark(
                     )
                     gt_wav_paths.append(p)
 
-        # 2. Compute speaker centroid & leave-one-out Human Ceiling
+        # 2. Compute speaker centroid, external cohort stats & leave-one-out Human Ceiling
         resolved_centroid_wavs = [Path(p) for p in (centroid_wavs or []) if Path(p).is_file()]
         centroid_emb = sim_scorer.compute_centroid(resolved_centroid_wavs)
         human_sim_ceiling = sim_scorer.compute_leave_one_out_ceiling(resolved_centroid_wavs)
@@ -404,6 +581,20 @@ def run_tts_benchmark(
             embedding = sim_scorer.compute_centroid(paths)
             if embedding is not None:
                 other_centroids[name] = embedding
+
+        resolved_cohort_wavs = [Path(p) for p in (cohort_wavs or []) if Path(p).is_file()]
+        cohort_embs_list: List[np.ndarray] = []
+        if sim_scorer.available and resolved_cohort_wavs:
+            for p in resolved_cohort_wavs:
+                vec = sim_scorer.extract_embedding(p)
+                if vec is not None and vec.size > 0:
+                    cohort_embs_list.append(vec)
+        cohort_embs: Optional[np.ndarray] = (
+            np.stack(cohort_embs_list, axis=0) if len(cohort_embs_list) >= 2 else None
+        )
+        cohort_mean: Optional[np.ndarray] = (
+            np.mean(cohort_embs, axis=0).astype(np.float32) if cohort_embs is not None else None
+        )
 
         # 3. Evaluate Ground-Truth baseline (Human Ceiling on CER / Naturalness / DSP)
         ground_truth_result: Optional[Dict[str, Any]] = None
@@ -422,7 +613,108 @@ def run_tts_benchmark(
                 f0_max_hz=f0_max_hz,
                 other_centroids=other_centroids,
                 naturalness_ids=naturalness_ids,
+                secondary_transcriber=secondary_transcriber,
+                cohort_embs=cohort_embs,
+                cohort_mean=cohort_mean,
+                as_norm_top_k=as_norm_top_k,
             )
+
+        # 3b. Reference-anchored naturalness/aesthetics quality baseline
+        reference_quality_baseline: Optional[Dict[str, Any]] = None
+        if nat_scorer.utmos_available or nat_scorer.audiobox_available:
+            if ground_truth_result is not None:
+                gt_utts = ground_truth_result.get("utterances", [])
+                scored_gt_rows = [
+                    u
+                    for u in gt_utts
+                    if u.get("utmosv2") is not None
+                    or u.get("audiobox_pq") is not None
+                    or u.get("audiobox_ce") is not None
+                ]
+                gt_n_scored = len(scored_gt_rows)
+                if gt_n_scored > 0:
+                    baseline_rows: List[Dict[str, Any]] = list(scored_gt_rows)
+                    if gt_n_scored < 10:
+                        scored_ids = {str(u["utt_id"]) for u in scored_gt_rows}
+                        unscored_gt = sorted(
+                            [
+                                u
+                                for u in gt_utts
+                                if u.get("wav_found")
+                                and isinstance(u.get("wav_path"), str)
+                                and Path(u["wav_path"]).is_file()
+                                and str(u["utt_id"]) not in scored_ids
+                            ],
+                            key=lambda u: str(u["utt_id"]),
+                        )
+                        need = min(10 - gt_n_scored, len(unscored_gt))
+                        if need > 0:
+                            if need == len(unscored_gt):
+                                extra_utts = unscored_gt
+                            else:
+                                gt_rng = np.random.default_rng(seed)
+                                chosen_idx = sorted(
+                                    gt_rng.choice(len(unscored_gt), size=need, replace=False).tolist()
+                                )
+                                extra_utts = [unscored_gt[i] for i in chosen_idx]
+                            for u in extra_utts:
+                                extra_scores = nat_scorer.score_file(Path(str(u["wav_path"])))
+                                if (
+                                    extra_scores.get("utmosv2") is not None
+                                    or extra_scores.get("audiobox_pq") is not None
+                                    or extra_scores.get("audiobox_ce") is not None
+                                ):
+                                    baseline_rows.append(extra_scores)
+                    reference_quality_baseline = {
+                        "source": "ground_truth",
+                        "n_scored": len(baseline_rows),
+                        "utmosv2_mean": _safe_mean([r.get("utmosv2") for r in baseline_rows]),
+                        "audiobox_pq_mean": _safe_mean([r.get("audiobox_pq") for r in baseline_rows]),
+                        "audiobox_ce_mean": _safe_mean([r.get("audiobox_ce") for r in baseline_rows]),
+                    }
+            if reference_quality_baseline is None and resolved_centroid_wavs:
+                sorted_cwavs = sorted(resolved_centroid_wavs, key=lambda p: str(p))
+                sample_n = min(len(sorted_cwavs), 10)
+                if sample_n == len(sorted_cwavs):
+                    sampled_cwavs = sorted_cwavs
+                else:
+                    c_rng = np.random.default_rng(seed)
+                    chosen_idx = sorted(
+                        c_rng.choice(len(sorted_cwavs), size=sample_n, replace=False).tolist()
+                    )
+                    sampled_cwavs = [sorted_cwavs[i] for i in chosen_idx]
+                scored_c = [nat_scorer.score_file(p) for p in sampled_cwavs]
+                n_c_scored = sum(
+                    1
+                    for r in scored_c
+                    if r.get("utmosv2") is not None
+                    or r.get("audiobox_pq") is not None
+                    or r.get("audiobox_ce") is not None
+                )
+                if n_c_scored > 0:
+                    reference_quality_baseline = {
+                        "source": "centroid_wavs",
+                        "n_scored": n_c_scored,
+                        "utmosv2_mean": _safe_mean([r.get("utmosv2") for r in scored_c]),
+                        "audiobox_pq_mean": _safe_mean([r.get("audiobox_pq") for r in scored_c]),
+                        "audiobox_ce_mean": _safe_mean([r.get("audiobox_ce") for r in scored_c]),
+                    }
+
+        ref_utmos = (
+            reference_quality_baseline.get("utmosv2_mean")
+            if reference_quality_baseline is not None
+            else None
+        )
+        ref_pq = (
+            reference_quality_baseline.get("audiobox_pq_mean")
+            if reference_quality_baseline is not None
+            else None
+        )
+        ref_ce = (
+            reference_quality_baseline.get("audiobox_ce_mean")
+            if reference_quality_baseline is not None
+            else None
+        )
 
         # 4. Evaluate each candidate model
         model_results: List[Dict[str, Any]] = []
@@ -450,6 +742,10 @@ def run_tts_benchmark(
                 checkpoint_mb=spec.checkpoint_mb if spec.checkpoint_mb is not None else synthesis.get("checkpoint_mb"),
                 other_centroids=other_centroids,
                 naturalness_ids=naturalness_ids,
+                secondary_transcriber=secondary_transcriber,
+                cohort_embs=cohort_embs,
+                cohort_mean=cohort_mean,
+                as_norm_top_k=as_norm_top_k,
             )
             # Attach gap vs Human Ceiling when both exist
             if (
@@ -462,11 +758,22 @@ def run_tts_benchmark(
                 )
             else:
                 res["overall"]["sim_gap_vs_human"] = None
+            res["overall"]["utmosv2_delta"] = _safe_delta(
+                res["overall"].get("utmosv2_mean"), ref_utmos
+            )
+            res["overall"]["audiobox_pq_delta"] = _safe_delta(
+                res["overall"].get("audiobox_pq_mean"), ref_pq
+            )
+            res["overall"]["audiobox_ce_delta"] = _safe_delta(
+                res["overall"].get("audiobox_ce_mean"), ref_ce
+            )
             res["synthesis"] = synthesis
             model_results.append(res)
 
         if transcriber is not None:
             transcriber.save_cache()
+        if secondary_transcriber is not None:
+            secondary_transcriber.save_cache()
 
         return {
             "suite_path": str(suite_path),
@@ -477,8 +784,10 @@ def run_tts_benchmark(
             "naturalness_sample_ids": sorted(naturalness_ids) if naturalness_ids is not None else None,
             "paired_comparisons": compare_models(model_results, seed),
             "centroid_wav_count": len(resolved_centroid_wavs),
+            "cohort_wav_count": len(resolved_cohort_wavs),
             "centroid_leave_one_out_similarity": human_sim_ceiling,
             "human_sim_ceiling": human_sim_ceiling,
+            "reference_quality_baseline": reference_quality_baseline,
             "backends": {
                 "asr": {
                     "enabled": transcriber is not None,
@@ -487,6 +796,16 @@ def run_tts_benchmark(
                     "device": asr_device if transcriber is not None else None,
                     "reading_backend": (
                         "pyopenjtalk" if is_pyopenjtalk_available() else "hiragana_to_katakana_fallback"
+                    ),
+                },
+                "secondary_asr": {
+                    "enabled": secondary_transcriber is not None,
+                    "available": bool(secondary_transcriber.available) if secondary_transcriber is not None else False,
+                    "backend": secondary_transcriber.backend_name if secondary_transcriber is not None else None,
+                    "reason": (
+                        secondary_transcriber.unavailable_reason
+                        if secondary_transcriber is not None
+                        else "Not enabled (pass --secondary-asr reazonspeech-k2)"
                     ),
                 },
                 "speaker_sim": {
@@ -515,6 +834,11 @@ def run_tts_benchmark(
                 transcriber.save_cache()
             finally:
                 transcriber.release()
+        if owns_secondary_transcriber and secondary_transcriber is not None:
+            try:
+                secondary_transcriber.save_cache()
+            finally:
+                secondary_transcriber.release()
         if owns_sim and sim_scorer is not None:
             sim_scorer.release()
         if owns_nat and nat_scorer is not None:

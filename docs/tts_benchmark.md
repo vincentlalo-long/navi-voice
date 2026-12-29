@@ -45,7 +45,9 @@ For other backends supply a directory containing `<utt_id>.wav` or an `outputs.j
   --output-dir reports/tts_benchmarks/kurisu_v2/comparison
 ```
 
-Use `--enable-utmosv2` and `--enable-audiobox` for additional naturalness estimates. Check each backend's status in the report. For a quicker run, `--naturalness-per-bucket 2` picks the same two prompts per bucket for all candidates and records the sampled IDs. Speaker margin measures similarity to the target centroid minus the highest similarity to the specified comparison characters. Paired deltas and 95% bootstrap intervals report the prompts scored by both models. Missing audio is scored separately across all expected prompts.
+Use `--enable-utmosv2` and `--enable-audiobox` for additional naturalness estimates. Check each backend's status in the report. For a quicker run, `--naturalness-per-bucket 2` picks the same two prompts per bucket for all candidates and records the sampled IDs. `UTMOSv2 Δ` anchors each model against up to 10 real recordings (held-out ground truth when present, else sampled centroid clips).
+
+Optional evaluator upgrades: `--speaker-backend redimnet` selects IDRnD ReDimNet speaker embeddings (with `--cohort-manifest` enabling cohort mean-centering and AS-Norm), `--secondary-asr reazonspeech-k2` adds a CPU-only Japanese ASR cross-check alongside Faster-Whisper, and held-out suites automatically report band-constrained `F0 DTW` pitch contour correlation and semitone RMSE against reference clips. Speaker margin measures similarity to the target centroid minus the highest similarity to the specified comparison characters. Paired deltas and 95% bootstrap intervals report the prompts scored by both models. Missing audio is scored separately across all expected prompts.
 
 ## Listening tests and history
 

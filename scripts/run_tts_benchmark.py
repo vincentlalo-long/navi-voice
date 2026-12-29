@@ -103,12 +103,56 @@ def _cmd_build_suite(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_wav_manifest(manifest_path: Path) -> List[Path]:
+    """Load WAV paths from centroid_manifest.json or cohort_manifest.json."""
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    raw_items: List[object] = []
+    if isinstance(payload, list):
+        raw_items = payload
+    elif isinstance(payload, dict):
+        for key in ("wavs", "centroid_wavs", "clips"):
+            val = payload.get(key)
+            if isinstance(val, list):
+                raw_items = val
+                break
+
+    paths: List[Path] = []
+    for entry in raw_items:
+        raw_p: Optional[str] = None
+        if isinstance(entry, str):
+            raw_p = entry
+        elif isinstance(entry, dict):
+            for field in ("wav_path", "path", "audio_path", "audio"):
+                if isinstance(entry.get(field), str) and entry[field].strip():
+                    raw_p = entry[field]
+                    break
+        if not raw_p:
+            continue
+        p = Path(raw_p).expanduser()
+        if not p.is_absolute():
+            rel = (manifest_path.parent / p).resolve()
+            if rel.is_file():
+                p = rel
+        paths.append(p)
+    return paths
+
+
 def _cmd_evaluate(args: argparse.Namespace) -> int:
     centroid_wavs: List[Path] = []
     if args.centroid_manifest:
-        cm_path = Path(args.centroid_manifest)
-        payload = json.loads(cm_path.read_text(encoding="utf-8"))
-        centroid_wavs = [Path(p) for p in payload["centroid_wavs"]]
+        centroid_wavs = _load_wav_manifest(Path(args.centroid_manifest))
+
+    cohort_wavs: List[Path] = []
+    if args.cohort_manifest:
+        cohort_manifest_path = Path(args.cohort_manifest)
+        if not cohort_manifest_path.is_file():
+            raise ValueError(f"--cohort-manifest file not found: {cohort_manifest_path}")
+        cohort_wavs = [p for p in _load_wav_manifest(cohort_manifest_path) if p.is_file()]
+        if not cohort_wavs:
+            raise ValueError(
+                f"--cohort-manifest '{cohort_manifest_path}' resolved 0 existing WAV files "
+                "(expected a JSON list or object with 'wavs', 'centroid_wavs', or 'clips')."
+            )
 
     model_specs = [_parse_model_arg(m) for m in (args.model or [])]
     output_dir = Path(args.output_dir)
@@ -123,20 +167,26 @@ def _cmd_evaluate(args: argparse.Namespace) -> int:
         name, manifest = entry.split("=", 1)
         if not name or name in other_centroids:
             raise ValueError("Competitor centroids need unique names")
-        payload = json.loads(Path(manifest).read_text(encoding="utf-8"))
-        other_centroids[name] = [Path(path) for path in payload["centroid_wavs"]]
+        other_centroids[name] = _load_wav_manifest(Path(manifest))
 
     result = run_tts_benchmark(
         suite_path=Path(args.suite),
         model_specs=model_specs,
         centroid_wavs=centroid_wavs,
         other_centroid_wavs=other_centroids,
+        cohort_wavs=cohort_wavs if cohort_wavs else None,
         seed=args.seed,
         skip_asr=args.skip_asr,
         asr_model_size=args.asr_model,
         asr_device=args.device,
         asr_compute_type=args.compute_type,
         asr_cache_path=cache_path,
+        secondary_asr=args.secondary_asr,
+        secondary_asr_model_dir=(
+            Path(args.secondary_asr_model_dir)
+            if args.secondary_asr_model_dir
+            else None
+        ),
         sim_backend=args.sim_backend,
         sim_model_id=args.sim_model_id,
         enable_utmosv2=args.enable_utmosv2,
@@ -232,12 +282,36 @@ def main() -> int:
     p_eval.add_argument("--device", default="cuda", choices=["cuda", "cpu"], help="Execution device")
     p_eval.add_argument("--compute-type", default="float16", help="Faster-Whisper compute_type")
     p_eval.add_argument(
+        "--speaker-backend",
         "--sim-backend",
+        dest="sim_backend",
         default="auto",
-        choices=["auto", "wavlm_sv", "speechbrain", "none"],
+        choices=["auto", "wavlm_sv", "redimnet", "speechbrain", "none"],
         help="Speaker similarity backend (degrades gracefully if unavailable)",
     )
-    p_eval.add_argument("--sim-model-id", default=None, help="Override speaker SV model repo/checkpoint")
+    p_eval.add_argument(
+        "--speaker-model-id",
+        "--sim-model-id",
+        dest="sim_model_id",
+        default=None,
+        help="Override speaker SV model repo/checkpoint (e.g. 'M:ft_mix:vb2+vox2+cnc' for redimnet)",
+    )
+    p_eval.add_argument(
+        "--cohort-manifest",
+        default=None,
+        help="Optional external cohort manifest JSON (wavs/centroid_wavs/clips) for mean-centering & AS-Norm",
+    )
+    p_eval.add_argument(
+        "--secondary-asr",
+        default="none",
+        choices=["none", "reazonspeech-k2"],
+        help="Optional independent CPU secondary Japanese ASR backend",
+    )
+    p_eval.add_argument(
+        "--secondary-asr-model-dir",
+        default=None,
+        help="Optional local model directory for --secondary-asr reazonspeech-k2",
+    )
     p_eval.add_argument("--enable-utmosv2", action="store_true", help="Enable UTMOSv2 naturalness scoring")
     p_eval.add_argument("--enable-audiobox", action="store_true", help="Enable Meta Audiobox Aesthetics scoring")
     p_eval.add_argument("--naturalness-per-bucket", type=int, help="Use a fixed sample per bucket for optional naturalness scores")

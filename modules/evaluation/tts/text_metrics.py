@@ -7,7 +7,7 @@ import math
 import re
 import unicodedata
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from modules.enrichment.lang_profiles import normalize_language_code
 from modules.enrichment.schema import compute_file_sha256
@@ -15,6 +15,9 @@ from modules.enrichment.schema import compute_file_sha256
 _CER_LANGUAGES = frozenset({"ja", "zh", "ko"})
 _BRACKETED_TAG_RE = re.compile(r"(?:\[.*?\]|【.*?】|♪.*?♪|<[^>]+>)")
 _WHITESPACE_RE = re.compile(r"\s+")
+_HTS_PHONEME_RE = re.compile(r"-([^+]+)\+")
+_HTS_F_RE = re.compile(r"/F:(\d+)_(\d+)#[^@]*@(\d+)_")
+_HTS_I_RE = re.compile(r"/I:[^@]*@(\d+)\+")
 
 _PYOPENJTALK_CHECKED = False
 _PYOPENJTALK_MOD: Optional[Any] = None
@@ -160,6 +163,60 @@ def to_japanese_reading(text: str) -> Tuple[str, str]:
             pass
 
     return _hiragana_to_katakana(norm_surface), "hiragana_to_katakana_fallback"
+
+
+def extract_jp_accent_phrases(text: str) -> Optional[List[Dict[str, Any]]]:
+    """Extract Tokyo Japanese accent phrases (mora counts & accent nuclei) via pyopenjtalk.
+
+    Uses ``pyopenjtalk.extract_fullcontext`` to parse ``/F:<mora_count>_<accent_nucleus>``
+    HTS full-context labels. Returns ``None`` safely if ``pyopenjtalk`` is unavailable or
+    extraction fails.
+    """
+    pyopenjtalk = _get_pyopenjtalk()
+    if pyopenjtalk is None:
+        return None
+    if not text or not str(text).strip():
+        return []
+    try:
+        labels = pyopenjtalk.extract_fullcontext(str(text))
+    except Exception:
+        return None
+
+    phrases: List[Dict[str, Any]] = []
+    current_key: Optional[Tuple[int, int]] = None
+    current_phrase: Optional[Dict[str, Any]] = None
+
+    for label in labels:
+        f_match = _HTS_F_RE.search(label)
+        if not f_match:
+            continue
+        mora_count = int(f_match.group(1))
+        accent_nucleus = int(f_match.group(2))
+        phrase_in_bg = int(f_match.group(3))
+
+        i_match = _HTS_I_RE.search(label)
+        breath_group_idx = int(i_match.group(1)) if i_match else 1
+
+        p_match = _HTS_PHONEME_RE.search(label)
+        phoneme = p_match.group(1) if p_match else None
+        if phoneme in (None, "sil", "pau"):
+            continue
+
+        key = (breath_group_idx, phrase_in_bg)
+        if key != current_key or current_phrase is None:
+            current_key = key
+            current_phrase = {
+                "phrase_index": len(phrases),
+                "breath_group_index": breath_group_idx,
+                "mora_count": mora_count,
+                "accent_nucleus": accent_nucleus,
+                "phonemes": [phoneme],
+            }
+            phrases.append(current_phrase)
+        else:
+            current_phrase["phonemes"].append(phoneme)
+
+    return phrases
 
 
 def compute_intelligibility_metrics(
@@ -329,3 +386,187 @@ class CachedEvalTranscriber:
         if self._transcriber is not None and hasattr(self._transcriber, "release"):
             self._transcriber.release()
         self._transcriber = None
+
+
+def _pick_onnx_file(model_dir: Path, prefix: str) -> Optional[Path]:
+    """Locate an ONNX artifact matching ``{prefix}*.onnx`` inside model_dir."""
+    direct = sorted(model_dir.glob(f"{prefix}*.onnx"))
+    candidates = direct if direct else sorted(model_dir.rglob(f"{prefix}*.onnx"))
+    if not candidates:
+        return None
+    non_int8 = [p for p in candidates if ".int8." not in p.name]
+    return non_int8[0] if non_int8 else candidates[0]
+
+
+class CachedReazonSpeechK2Transcriber:
+    """CPU-only secondary Japanese ASR wrapper using ReazonSpeech-k2-v2 via sherpa-onnx.
+
+    Strictly CPU (0 GB VRAM), SHA-256 disk-cached, and degrades gracefully
+    (``available=False``) when ``sherpa_onnx`` or model weights are unavailable.
+    """
+
+    PAD_SECONDS: float = 0.9
+    _CACHE_BACKEND_KEY: str = "reazonspeech-k2-v2-pad09"
+
+    def __init__(
+        self,
+        cache_path: Optional[Path] = None,
+        model_dir: Optional[Path] = None,
+        num_threads: int = 2,
+        transcribe_fn: Optional[Callable[[Path], Optional[str]]] = None,
+    ) -> None:
+        self.backend_name = "reazonspeech-k2"
+        self.cache_path = Path(cache_path) if cache_path is not None else None
+        self.model_dir = Path(model_dir) if model_dir is not None else None
+        self.num_threads = max(1, int(num_threads))
+        self._transcribe_fn = transcribe_fn
+        self._recognizer: Optional[Any] = None
+        self.available = False
+        self.unavailable_reason: Optional[str] = None
+        self._cache: Dict[str, Any] = {}
+        self._dirty = False
+
+        if self.cache_path is not None and self.cache_path.is_file():
+            try:
+                raw = json.loads(self.cache_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    self._cache = raw
+            except (OSError, json.JSONDecodeError):
+                self._cache = {}
+
+        if transcribe_fn is not None:
+            self.available = True
+            return
+
+        self._init_sherpa_recognizer()
+
+    def _resolve_model_dir(self) -> Path:
+        if self.model_dir is not None:
+            return self.model_dir
+        from huggingface_hub import snapshot_download  # type: ignore[import-not-found]
+
+        try:
+            return Path(
+                snapshot_download(
+                    "reazon-research/reazonspeech-k2-v2",
+                    local_files_only=True,
+                )
+            )
+        except Exception:
+            return Path(
+                snapshot_download(
+                    "reazon-research/reazonspeech-k2-v2",
+                    allow_patterns=[
+                        "tokens.txt",
+                        "encoder*.onnx",
+                        "decoder*.onnx",
+                        "joiner*.onnx",
+                    ],
+                    ignore_patterns=["*.int8.onnx"],
+                )
+            )
+
+    def _init_sherpa_recognizer(self) -> None:
+        try:
+            import sherpa_onnx  # type: ignore[import-not-found]
+        except Exception as exc:
+            self.available = False
+            self.unavailable_reason = f"Install sherpa-onnx ({type(exc).__name__}: {exc})"
+            return
+
+        try:
+            resolved_dir = self._resolve_model_dir()
+            if not resolved_dir.is_dir():
+                raise FileNotFoundError(f"Model directory not found: {resolved_dir}")
+
+            encoder_path = _pick_onnx_file(resolved_dir, "encoder")
+            decoder_path = _pick_onnx_file(resolved_dir, "decoder")
+            joiner_path = _pick_onnx_file(resolved_dir, "joiner")
+            tokens_direct = sorted(resolved_dir.glob("tokens.txt"))
+            tokens_candidates = tokens_direct if tokens_direct else sorted(resolved_dir.rglob("tokens.txt"))
+            tokens_path = tokens_candidates[0] if tokens_candidates else None
+
+            missing = [
+                name
+                for name, p in (
+                    ("encoder*.onnx", encoder_path),
+                    ("decoder*.onnx", decoder_path),
+                    ("joiner*.onnx", joiner_path),
+                    ("tokens.txt", tokens_path),
+                )
+                if p is None
+            ]
+            if missing:
+                raise FileNotFoundError(
+                    f"Missing ReazonSpeech-k2 files in {resolved_dir}: {', '.join(missing)}"
+                )
+
+            self._recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
+                tokens=str(tokens_path),
+                encoder=str(encoder_path),
+                decoder=str(decoder_path),
+                joiner=str(joiner_path),
+                num_threads=self.num_threads,
+                sample_rate=16000,
+                feature_dim=80,
+                decoding_method="greedy_search",
+                provider="cpu",
+            )
+            self.model_dir = resolved_dir
+            self.available = True
+        except Exception as exc:
+            self.available = False
+            self.unavailable_reason = (
+                f"ReazonSpeech-k2 unavailable ({type(exc).__name__}: {exc})"
+            )
+
+    def _cache_key(self, audio_sha256: str) -> str:
+        return f"{audio_sha256}:{self._CACHE_BACKEND_KEY}"
+
+    def transcribe(self, wav_path: Path) -> Optional[str]:
+        """Transcribe wav_path using CPU ReazonSpeech-k2 with SHA-256 disk caching."""
+        if not self.available:
+            return None
+        sha = compute_file_sha256(wav_path)
+        key = self._cache_key(sha)
+        if key in self._cache:
+            cached = self._cache[key]
+            if isinstance(cached, dict):
+                return str(cached.get("text", ""))
+            return str(cached)
+
+        if self._transcribe_fn is not None:
+            raw_text = self._transcribe_fn(wav_path)
+            text = "" if raw_text is None else str(raw_text)
+        else:
+            import numpy as np
+
+            from .audio_metrics import load_mono_wav
+
+            audio_16k, _ = load_mono_wav(wav_path, target_sr=16000)
+            if len(audio_16k) == 0:
+                text = ""
+            else:
+                pad_samples = int(self.PAD_SECONDS * 16000)
+                padded = np.pad(audio_16k, pad_samples, mode="constant")
+                stream = self._recognizer.create_stream()
+                stream.accept_waveform(16000, padded)
+                self._recognizer.decode_stream(stream)
+                text = str(getattr(stream.result, "text", "") or "").strip()
+
+        self._cache[key] = {"text": text, "backend": self._CACHE_BACKEND_KEY}
+        self._dirty = True
+        return text
+
+    def save_cache(self) -> None:
+        if self.cache_path is None or not self._dirty:
+            return
+        self.cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.cache_path.with_suffix(self.cache_path.suffix + ".tmp")
+        tmp.write_text(json.dumps(self._cache, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(self.cache_path)
+        self._dirty = False
+
+    def release(self) -> None:
+        self.save_cache()
+        self._recognizer = None
