@@ -3,162 +3,502 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Japanese Character TTS Showcase &amp; Benchmark — navi-voice</title>
+  <title>navi-voice | Japanese Character TTS Showcase &amp; Benchmark</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <style>
     :root {
-      --bg: #0f1117;
-      --surface: #181b24;
-      --surface-2: #202534;
-      --border: #2c3347;
-      --text: #e8ecf4;
-      --muted: #98a2b8;
-      --accent: #7c8cff;
-      --accent-2: #f472b6;
-      --green: #34d399;
-      --amber: #fbbf24;
+      --bg: #f7f6f2;
+      --surface: #efede7;
+      --surface-hover: #e7e4dc;
+      --ink: #141413;
+      --muted: #57534e;
+      --line: #d8d4ca;
+      --line-strong: #141413;
+      --accent: #c83e2b;
+      --accent-soft: rgba(200, 62, 43, 0.1);
+      --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      --font-jp: "Noto Sans JP", "Hiragino Sans", sans-serif;
+      --text-h2: 1.5rem;
+      --text-body: 0.9375rem;
+      --text-sm: 0.8125rem;
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
     }
+
     * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Sans", "Noto Sans JP", sans-serif;
       background: var(--bg);
-      color: var(--text);
-      line-height: 1.55;
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: var(--text-body);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
     }
-    a { color: var(--accent); text-decoration: none; }
-    a:hover { text-decoration: underline; }
-    .wrap { max-width: 1080px; margin: 0 auto; padding: 28px 20px 60px; }
-    header {
-      background: linear-gradient(135deg, rgba(124,140,255,0.14), rgba(244,114,182,0.12));
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 26px 28px;
-      margin-bottom: 28px;
+
+    a {
+      color: var(--ink);
+      text-decoration: underline;
+      text-decoration-color: var(--line);
+      text-underline-offset: 3px;
+      transition: color 160ms var(--ease), text-decoration-color 160ms var(--ease);
     }
-    header h1 { margin: 0 0 8px; font-size: 1.75rem; letter-spacing: -0.02em; }
-    header p { margin: 0 0 14px; color: var(--muted); max-width: 820px; }
-    .links { display: flex; flex-wrap: wrap; gap: 10px; }
-    .pill {
-      display: inline-flex; align-items: center; gap: 6px;
-      padding: 6px 12px; border-radius: 999px;
-      background: var(--surface); border: 1px solid var(--border);
-      color: var(--text); font-size: 0.85rem; font-weight: 500;
+    a:hover {
+      color: var(--accent);
+      text-decoration-color: var(--accent);
     }
-    .pill:hover { border-color: var(--accent); text-decoration: none; }
-    h2 { font-size: 1.25rem; margin: 30px 0 12px; display: flex; align-items: center; gap: 8px; }
-    .sub { color: var(--muted); font-size: 0.92rem; margin: -6px 0 16px; }
-    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
-    .tab {
-      cursor: pointer; border: 1px solid var(--border); background: var(--surface);
-      color: var(--muted); padding: 9px 15px; border-radius: 10px; font-size: 0.9rem; font-weight: 600;
-      transition: all 0.15s ease;
+
+    /* Top navigation */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(247, 246, 242, 0.92);
+      backdrop-filter: blur(8px);
+      border-bottom: 1px solid var(--line);
     }
-    .tab:hover { color: var(--text); border-color: var(--accent); }
-    .tab.active { background: var(--accent); color: #0c0e14; border-color: var(--accent); }
-    .card {
-      background: var(--surface); border: 1px solid var(--border);
-      border-radius: 14px; padding: 20px; margin-bottom: 18px;
+    .topbar-inner {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 14px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
     }
-    .badges { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 16px; }
-    .badge {
-      font-size: 0.78rem; padding: 4px 10px; border-radius: 8px;
-      background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+    .brand {
+      font-size: 1.125rem;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      text-decoration: none;
+      color: var(--ink);
+      white-space: nowrap;
     }
-    .badge strong { color: var(--green); }
-    .sample-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; }
-    .sample-item {
-      background: var(--surface-2); border: 1px solid var(--border);
-      border-radius: 10px; padding: 12px 14px;
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 22px;
+      font-size: var(--text-sm);
+      font-weight: 500;
     }
-    .sample-tag {
-      font-size: 0.76rem; font-weight: 700; text-transform: uppercase;
-      letter-spacing: 0.04em; color: var(--accent-2); margin-bottom: 4px;
+    .nav-links a {
+      text-decoration: none;
+      color: var(--muted);
     }
-    .sample-text { font-size: 0.92rem; margin-bottom: 10px; color: var(--text); }
-    audio { width: 100%; height: 36px; }
+    .nav-links a:hover { color: var(--ink); }
+
+    /* Main sheet */
+    .sheet {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 40px 24px 72px;
+    }
+
+    /* Masthead */
+    .masthead {
+      padding-bottom: 28px;
+      border-bottom: 1px solid var(--line-strong);
+      margin-bottom: 32px;
+    }
+    .masthead h1 {
+      margin: 0 0 10px;
+      font-size: clamp(2.15rem, 4.4vw, 3.35rem);
+      font-weight: 700;
+      letter-spacing: -0.035em;
+      line-height: 1.05;
+    }
+    .masthead p {
+      margin: 0;
+      max-width: 64ch;
+      color: var(--muted);
+      font-size: var(--text-body);
+    }
+
+    section {
+      margin-bottom: 64px;
+      scroll-margin-top: 72px;
+    }
+    h2 {
+      margin: 0 0 8px;
+      font-size: var(--text-h2);
+      font-weight: 700;
+      letter-spacing: -0.025em;
+      line-height: 1.2;
+    }
+    .section-note {
+      margin: 0 0 24px;
+      max-width: 64ch;
+      color: var(--muted);
+      font-size: var(--text-body);
+    }
+
+    /* Connected tab bar */
+    .tab-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0;
+      border-bottom: 1px solid var(--line);
+      margin-bottom: 24px;
+    }
+    .tab-btn {
+      appearance: none;
+      border: 0;
+      border-bottom: 2px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-family: var(--font-sans);
+      font-size: var(--text-body);
+      font-weight: 600;
+      padding: 10px 20px 12px 0;
+      margin-right: 20px;
+      margin-bottom: -1px;
+      cursor: pointer;
+      transition: color 160ms var(--ease), border-color 160ms var(--ease);
+    }
+    .tab-btn:hover { color: var(--ink); }
+    .tab-btn[aria-selected="true"] {
+      color: var(--ink);
+      border-bottom-color: var(--accent);
+    }
+
+    /* Character header strip */
+    .char-layout {
+      display: grid;
+      grid-template-columns: minmax(0, 300px) minmax(0, 1fr);
+      gap: 36px;
+      align-items: start;
+    }
+    .char-meta h3 {
+      margin: 0 0 8px;
+      font-size: var(--text-body);
+      font-weight: 700;
+    }
+    .char-meta p {
+      margin: 0 0 18px;
+      color: var(--muted);
+      font-size: var(--text-body);
+    }
+    .metric-list {
+      margin: 0 0 18px;
+      padding: 0;
+      list-style: none;
+      border-top: 1px solid var(--line);
+    }
+    .metric-list li {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      padding: 8px 0;
+      border-bottom: 1px solid var(--line);
+      font-size: var(--text-sm);
+    }
+    .metric-label { color: var(--muted); }
+    .metric-val {
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--ink);
+    }
+    .repo-link {
+      display: inline-block;
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--accent);
+      text-decoration: none;
+    }
+    .repo-link:hover { text-decoration: underline; }
+
+    /* Sample tracks */
+    .track-list {
+      border-top: 1px solid var(--line);
+    }
+    .track {
+      padding: 16px 0;
+      border-bottom: 1px solid var(--line);
+      display: grid;
+      grid-template-columns: 40px minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+    .play-btn {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      border: 1px solid var(--line-strong);
+      background: transparent;
+      color: var(--ink);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      margin-top: 2px;
+      transition: background-color 160ms var(--ease), border-color 160ms var(--ease), color 160ms var(--ease), transform 140ms var(--ease);
+    }
+    .play-btn:hover {
+      background: var(--surface);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+    .play-btn.playing {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .play-btn:active { transform: scale(0.95); }
+    .play-btn svg { width: 14px; height: 14px; fill: currentColor; }
+
+    .track-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      margin-bottom: 4px;
+    }
+    .track-label {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--muted);
+    }
+    .track-time {
+      font-size: var(--text-sm);
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+    }
+    .track-jp {
+      font-family: var(--font-jp);
+      font-size: var(--text-body);
+      font-weight: 500;
+      color: var(--ink);
+      margin-bottom: 10px;
+    }
+    .scrub-bar {
+      position: relative;
+      height: 20px;
+      display: flex;
+      align-items: center;
+      cursor: pointer;
+    }
+    .scrub-rail {
+      width: 100%;
+      height: 2px;
+      background: var(--line);
+      position: relative;
+      overflow: hidden;
+    }
+    .scrub-fill {
+      position: absolute;
+      left: 0;
+      top: 0;
+      bottom: 0;
+      width: 0%;
+      background: var(--accent);
+      transition: width 80ms linear;
+    }
+
+    /* Side-by-side A/B comparison */
+    .ab-list {
+      border-top: 1px solid var(--line-strong);
+      margin-bottom: 36px;
+    }
     .ab-row {
-      background: var(--surface-2); border: 1px solid var(--border);
-      border-radius: 12px; padding: 14px 16px; margin-bottom: 12px;
+      padding: 20px 0;
+      border-bottom: 1px solid var(--line);
     }
-    .ab-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-top: 10px; }
-    .ab-col-label { font-size: 0.82rem; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
-    .ab-col-label span { color: var(--green); }
-    .table-wrap { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
-    th, td { padding: 9px 10px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
-    th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
-    th { color: var(--muted); font-weight: 600; background: var(--surface-2); }
-    td strong { color: var(--green); }
-    .caveat {
-      background: rgba(251, 191, 36, 0.08);
-      border: 1px solid rgba(251, 191, 36, 0.35);
-      border-radius: 12px; padding: 14px 16px; font-size: 0.86rem; color: #f3e4b8;
-      margin-top: 16px;
+    .ab-prompt-meta {
+      font-size: var(--text-sm);
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 4px;
     }
-    .caveat ul { margin: 6px 0 0 18px; padding: 0; }
+    .ab-prompt-jp {
+      font-family: var(--font-jp);
+      font-size: var(--text-body);
+      font-weight: 500;
+      margin-bottom: 14px;
+      max-width: 64ch;
+    }
+    .ab-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 24px;
+    }
+    .ab-cell {
+      background: var(--surface);
+      padding: 14px 16px;
+      display: grid;
+      grid-template-columns: 36px minmax(0, 1fr);
+      gap: 12px;
+      align-items: center;
+    }
+    .ab-cell .play-btn {
+      width: 36px;
+      height: 36px;
+      margin-top: 0;
+    }
+    .ab-model-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+      font-size: var(--text-sm);
+      margin-bottom: 4px;
+    }
+    .ab-model-name { font-weight: 600; color: var(--ink); }
+    .ab-model-sim {
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+    }
+    .ab-model-sim strong { color: var(--accent); font-weight: 600; }
+
+    /* Benchmark table */
+    .table-wrap {
+      overflow-x: auto;
+      border-top: 1px solid var(--line-strong);
+      border-bottom: 1px solid var(--line-strong);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: var(--text-sm);
+      font-variant-numeric: tabular-nums;
+    }
+    th, td {
+      padding: 11px 7px;
+      border-bottom: 1px solid var(--line);
+      text-align: right;
+      white-space: nowrap;
+    }
+    tbody tr:last-child td { border-bottom: 0; }
+    th:first-child, td:first-child,
+    th:nth-child(2), td:nth-child(2) { text-align: left; }
+    th {
+      color: var(--muted);
+      font-weight: 600;
+      background: var(--surface);
+    }
+    td.best {
+      color: var(--accent);
+      font-weight: 700;
+    }
+    tr.gt-row td { color: var(--muted); }
+
+    /* Caveats */
+    .caveats {
+      margin-top: 24px;
+      padding: 18px 20px;
+      border-left: 3px solid var(--accent);
+      background: var(--surface);
+    }
+    .caveats h3 {
+      margin: 0 0 8px;
+      font-size: var(--text-body);
+      font-weight: 700;
+    }
+    .caveats ul {
+      margin: 0;
+      padding-left: 18px;
+      max-width: 65ch;
+      color: var(--muted);
+      font-size: var(--text-body);
+    }
+    .caveats li { margin-bottom: 6px; }
+    .caveats li:last-child { margin-bottom: 0; }
+
+    /* Footer */
     footer {
-      margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--border);
-      color: var(--muted); font-size: 0.82rem;
+      border-top: 1px solid var(--line);
+      padding-top: 24px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      flex-wrap: wrap;
+      gap: 20px;
+      color: var(--muted);
+      font-size: var(--text-sm);
+    }
+    footer p {
+      margin: 0;
+      max-width: 65ch;
+    }
+
+    @media (max-width: 820px) {
+      .topbar-inner { padding: 12px 16px; gap: 12px; }
+      .nav-links { gap: 12px; }
+      .nav-hide-sm { display: none; }
+      .sheet { padding: 28px 16px 56px; }
+      .char-layout { grid-template-columns: 1fr; gap: 24px; }
+      .ab-grid { grid-template-columns: 1fr; gap: 12px; }
+      .tab-btn { padding: 8px 14px 10px 0; margin-right: 12px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after { transition: none !important; }
     }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <header>
-      <h1>🎙️ Japanese Character TTS Showcase &amp; 5-Axis Benchmark</h1>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#">navi-voice</a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#voices">Voices</a>
+        <a href="#comparison">Benchmark</a>
+        <a class="nav-hide-sm" href="https://huggingface.co/collections/vincentlalo/japanese-character-tts-style-bert-vits2-jp-extra-6b347cc3a451730222452fdb" target="_blank" rel="noopener">Collection</a>
+        <a href="https://github.com/vincentlalo-long/navi-voice" target="_blank" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="sheet">
+    <div class="masthead">
+      <h1>Japanese character voice synthesis</h1>
       <p>
-        Interactive audio showcase for 4 fine-tuned <strong>Style-BERT-VITS2 (JP-Extra)</strong> character voice models
-        (including a <strong>5-style supervised emotion</strong> flagship) and a controlled 3-seed head-to-head comparison
-        against <strong>GPT-SoVITS v2</strong> on the identical <code>kurisu</code> GOLD corpus.
+        Audition four fine-tuned Style-BERT-VITS2 checkpoints and a controlled 3-seed comparison against GPT-SoVITS v2 on the identical Makise Kurisu corpus.
       </p>
-      <div class="links">
-        <a class="pill" href="https://huggingface.co/collections/vincentlalo/japanese-character-tts-style-bert-vits2-jp-extra-6b347cc3a451730222452fdb" target="_blank">📦 HF Collection (5 Models)</a>
-        <a class="pill" href="https://github.com/vincentlalo-long/navi-voice" target="_blank">💻 GitHub: navi-voice</a>
-        <a class="pill" href="https://github.com/vincentlalo-long/navi-voice/blob/main/space/app.py" target="_blank">🐍 Local/Colab Gradio App</a>
-      </div>
-    </header>
-
-    <h2>1. Character Voice Showcase (Style-BERT-VITS2 JP-Extra)</h2>
-    <p class="sub">Select a character below to audition verified 0%-CER, 0%-clipping samples hosted directly on each model repository.</p>
-
-    <div class="tabs" id="char-tabs"></div>
-    <div class="card" id="char-panel"></div>
-
-    <h2>2. Controlled Multi-Architecture Comparison: SBV2 vs GPT-SoVITS v2</h2>
-    <p class="sub">
-      Identical training set (<code>kurisu</code> GOLD: 1,657 utterances / 126.4 min), matched <code>32 kHz</code> sample rate,
-      3 seeds (<code>42, 43, 44</code>), 140 prompts, held-out reference clip &amp; <code>cut0</code> for GPT-SoVITS v2.
-    </p>
-
-    <div class="card">
-      <div style="font-weight: 600; margin-bottom: 10px;">Matched-Sentence Audio Audition (32 kHz, seed 42, same prompt)</div>
-      <div id="ab-container"></div>
     </div>
 
-    <div class="card">
-      <div style="font-weight: 600; margin-bottom: 10px;">3-Seed Fair Benchmark Table (mean ± std, RTX 4060, 40 shared naturalness prompts)</div>
+    <section id="voices">
+      <h2>Audition each voice model</h2>
+      <p class="section-note">
+        Switch between characters below to listen to verified zero-CER, zero-clipping samples served directly from each model repository.
+      </p>
+
+      <div class="tab-bar" role="tablist" id="char-tabs"></div>
+      <div class="char-layout" id="char-panel" role="tabpanel"></div>
+    </section>
+
+    <section id="comparison">
+      <h2>Compare Style-BERT-VITS2 against GPT-SoVITS v2</h2>
+      <p class="section-note">
+        Both models were trained on the same 1,657 Makise Kurisu GOLD utterances (126.4 minutes) and evaluated across three random seeds at a matched 32 kHz sample rate.
+      </p>
+
+      <div class="ab-list" id="ab-container"></div>
+
       <div class="table-wrap">
         <table>
           <thead>
             <tr>
-              <th>Model (32 kHz)</th>
-              <th>Paradigm</th>
-              <th>CER Whisper ↓</th>
-              <th>CER Reazon-k2 ↓</th>
-              <th>Fail &gt;50% ↓</th>
-              <th>ReDimNet SIM ↑</th>
-              <th>Spk Margin ↑</th>
-              <th>UTMOSv2 ↑</th>
-              <th>ABX PQ ↑</th>
-              <th>ABX CE ↑</th>
-              <th>RTF ↓</th>
-              <th>Peak VRAM</th>
+              <th>Model (3-seed, 32 kHz)</th>
+              <th>Whisper</th>
+              <th>Reazon-k2</th>
+              <th>Fail &gt;50%</th>
+              <th>SIM</th>
+              <th>Margin</th>
+              <th>UTMOSv2</th>
+              <th>ABX PQ</th>
+              <th>ABX CE</th>
+              <th>RTF</th>
+              <th>VRAM</th>
             </tr>
           </thead>
           <tbody>
-            <tr>
-              <td><strong>Original recordings</strong> (40)</td>
-              <td>Ground Truth</td>
+            <tr class="gt-row">
+              <td>Original (40 held-out)</td>
               <td>0.00%</td>
               <td>8.83%</td>
               <td>0.00%</td>
@@ -167,194 +507,326 @@
               <td>2.539</td>
               <td>7.64</td>
               <td>5.58</td>
-              <td>—</td>
-              <td>—</td>
+              <td>n/a</td>
+              <td>n/a</td>
             </tr>
             <tr>
-              <td><a href="https://huggingface.co/vincentlalo/makise-kurisu-sbv2" target="_blank">makise-kurisu-sbv2</a> (<code>e20</code>)</td>
-              <td>Non-AR (SBV2 JP-Extra)</td>
-              <td><strong>2.82 ± 0.14%</strong></td>
-              <td><strong>4.15 ± 0.31%</strong></td>
-              <td><strong>0.48%</strong></td>
+              <td><a href="https://huggingface.co/vincentlalo/makise-kurisu-sbv2" target="_blank" rel="noopener">SBV2 JP-Extra (e20)</a></td>
+              <td class="best">2.82 ± 0.14%</td>
+              <td class="best">4.15 ± 0.31%</td>
+              <td class="best">0.48%</td>
               <td>0.715 ± 0.001</td>
               <td>+0.140 ± 0.002</td>
-              <td><strong>2.615 ± 0.043</strong></td>
+              <td class="best">2.615 ± 0.043</td>
               <td>7.66 ± 0.01</td>
               <td>5.59 ± 0.01</td>
-              <td><strong>0.038</strong></td>
+              <td class="best">0.038</td>
               <td>1,940 MB</td>
             </tr>
             <tr>
-              <td><a href="https://huggingface.co/vincentlalo/makise-kurisu-gsv2" target="_blank">makise-kurisu-gsv2</a> (<code>e10_e8</code>)</td>
-              <td>AR (GPT-SoVITS v2)</td>
+              <td><a href="https://huggingface.co/vincentlalo/makise-kurisu-gsv2" target="_blank" rel="noopener">GPT-SoVITS v2 (e10+e8)</a></td>
               <td>4.70 ± 0.22%</td>
               <td>6.24 ± 0.05%</td>
               <td>2.14%</td>
-              <td><strong>0.751 ± 0.001</strong></td>
-              <td><strong>+0.272 ± 0.002</strong></td>
+              <td class="best">0.751 ± 0.001</td>
+              <td class="best">+0.272 ± 0.002</td>
               <td>2.478 ± 0.041</td>
-              <td><strong>7.85 ± 0.01</strong></td>
-              <td><strong>5.75 ± 0.01</strong></td>
+              <td class="best">7.85 ± 0.01</td>
+              <td class="best">5.75 ± 0.01</td>
               <td>0.229</td>
-              <td><strong>1,777 MB</strong></td>
+              <td class="best">1,777 MB</td>
             </tr>
           </tbody>
         </table>
       </div>
 
-      <div class="caveat">
-        <strong>Methodological Caveats:</strong>
+      <div class="caveats">
+        <h3>Methodology and caveats</h3>
         <ul>
-          <li>Compares full <em>architecture + pretrained base</em> stacks: SBV2 JP-Extra uses Japanese DeBERTa-v2, whereas GPT-SoVITS v2 uses zero BERT features for Japanese and a predominantly Chinese-pretrained base.</li>
-          <li>GPT-SoVITS v2 output pitch (<code>245 Hz</code> median vs GT <code>289 Hz</code>) follows the single held-out reference clip (<code>5.4s</code>).</li>
-          <li>The <code>code_switch</code> bucket has only 5 prompts (SBV2 <code>9.83%</code> vs GSV2 <code>39.33%</code>); on pure-Japanese authored buckets (<code>character</code>, <code>dialogue</code>, <code>expressive</code>, <code>long</code>), GSV2 achieves lower CER (<code>0.28%–2.71%</code>).</li>
-          <li>Blind A/B human listening ratings have not yet been logged; all metrics above are automated.</li>
+          <li>This benchmark compares two full stacks (architecture plus pretrained base). SBV2 JP-Extra uses Japanese DeBERTa-v2 features, while GPT-SoVITS v2 uses zero BERT features for Japanese text on top of a predominantly Chinese-pretrained base.</li>
+          <li>GPT-SoVITS v2 uses checkpoint kurisu-e10.ckpt and kurisu_e8_s1672.pth selected on a disjoint 15-prompt dev grid, with cut0 (no comma splitting) and a single 5.4 s held-out reference clip across all 140 prompts.</li>
+          <li>On pure-Japanese authored buckets (character, dialogue, expressive, long), GPT-SoVITS v2 achieves lower CER (0.28% to 2.71%). Its higher overall CER is driven largely by the 5-prompt English-Japanese code-switch bucket (39.33% vs 9.83%).</li>
+          <li>All metrics above are automated (40 shared prompts per model for UTMOSv2 and Audiobox); Blind A/B human listening ratings have not yet been logged.</li>
         </ul>
       </div>
-    </div>
+    </section>
 
     <footer>
-      <strong>Disclaimer (Non-Commercial Research Only):</strong> All models and samples are unofficial, fan-made checkpoints strictly for personal, educational, and non-commercial research demonstration. Do not use to impersonate real individuals or voice actors, or for commercial, deceptive, or unlawful purposes. All character and voice rights belong to their respective owners and agencies.
+      <p>
+        Unofficial, fan-made checkpoints strictly for personal, educational, and non-commercial research demonstration. Do not use to impersonate real individuals or voice actors, or for commercial, deceptive, or unlawful purposes. All character and voice rights belong to their respective owners.
+      </p>
+      <p>
+        <a href="https://github.com/vincentlalo-long/navi-voice/blob/main/space/app.py" target="_blank" rel="noopener">Run interactive Gradio app locally</a>
+      </p>
     </footer>
-  </div>
+  </main>
 
   <script>
+    const PLAY_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><polygon points="4,2 14,8 4,14"/></svg>';
+    const PAUSE_SVG = '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="2" width="3.5" height="12"/><rect x="9.5" y="2" width="3.5" height="12"/></svg>';
+
     const CHARACTERS = [
       {
-        id: "kurisu",
-        label: "Makise Kurisu (5 Styles)",
+        label: "Makise Kurisu",
         repo: "vincentlalo/makise-kurisu-sbv2",
-        desc: "Flagship model trained on 126.4 min GOLD (44.1 kHz) with 5 supervised emotion styles extracted from Phase 3 enrichment.",
-        badges: [
-          ["UTMOSv2", "2.645 (Δ +0.616)"],
-          ["CER Whisper", "3.04%"],
-          ["ReDimNet Margin", "+0.139"],
-          ["RTF", "0.037"],
-          ["Styles", "5 supervised"]
+        summary: "Flagship checkpoint with five supervised emotion styles extracted from Phase 3 acoustic and text enrichment.",
+        metrics: [
+          ["Training set", "126.4 min GOLD (44.1 kHz)"],
+          ["Emotion styles", "5 supervised vectors"],
+          ["UTMOSv2", "2.645 (delta +0.616)"],
+          ["CER Whisper / Reazon-k2", "3.04% / 4.37%"],
+          ["ReDimNet margin", "+0.139"],
+          ["Inference RTF", "0.037"]
         ],
         samples: [
-          { tag: "Neutral (w=1.0)", text: "おはよう。実験の準備はもうできているの？", url: "https://huggingface.co/vincentlalo/makise-kurisu-sbv2/resolve/main/samples/neutral.wav" },
-          { tag: "Gentle (w=2.5)", text: "大丈夫、大丈夫。ゆっくり息を吐いて落ち着いて。", url: "https://huggingface.co/vincentlalo/makise-kurisu-sbv2/resolve/main/samples/gentle.wav" },
-          { tag: "Flustered (w=2.5)", text: "べ、別に……あなたのためにやったわけじゃないんだからね。", url: "https://huggingface.co/vincentlalo/makise-kurisu-sbv2/resolve/main/samples/flustered.wav" },
-          { tag: "Agitated (w=2.5)", text: "いい加減にして！何度同じことを言わせるのよ！", url: "https://huggingface.co/vincentlalo/makise-kurisu-sbv2/resolve/main/samples/agitated.wav" },
-          { tag: "Playful (w=2.5)", text: "ふふ、今日はあなたが先に気づいたんだね。", url: "https://huggingface.co/vincentlalo/makise-kurisu-sbv2/resolve/main/samples/playful.wav" }
+          { label: "Neutral (weight 1.0)", text: "おはよう。実験の準備はもうできているの？", url: "https://huggingface.co/vincentlalo/makise-kurisu-sbv2/resolve/main/samples/neutral.wav" },
+          { label: "Gentle (weight 2.5)", text: "大丈夫、大丈夫。ゆっくり息を吐いて落ち着いて。", url: "https://huggingface.co/vincentlalo/makise-kurisu-sbv2/resolve/main/samples/gentle.wav" },
+          { label: "Flustered (weight 2.5)", text: "べ、別に……あなたのためにやったわけじゃないんだからね。", url: "https://huggingface.co/vincentlalo/makise-kurisu-sbv2/resolve/main/samples/flustered.wav" },
+          { label: "Agitated (weight 2.5)", text: "いい加減にして！何度同じことを言わせるのよ！", url: "https://huggingface.co/vincentlalo/makise-kurisu-sbv2/resolve/main/samples/agitated.wav" },
+          { label: "Playful (weight 2.5)", text: "ふふ、今日はあなたが先に気づいたんだね。", url: "https://huggingface.co/vincentlalo/makise-kurisu-sbv2/resolve/main/samples/playful.wav" }
         ]
       },
       {
-        id: "misaki",
         label: "Shokuhou Misaki",
         repo: "vincentlalo/shokuhou-misaki-sbv2",
-        desc: "Trained on 31.5 min GOLD+SILVER (44.1 kHz) with group EBU R128 loudness normalization (-23 LUFS). Highest raw UTMOSv2 in the collection.",
-        badges: [
-          ["UTMOSv2", "2.668 (Δ +0.399)"],
-          ["CER Reazon-k2", "2.34%"],
-          ["ReDimNet Margin", "+0.207"],
-          ["Clipping", "1.0%"],
-          ["RTF", "0.030"]
+        summary: "Conditioned with source-level group EBU R128 loudness normalization (-23 LUFS), reaching the highest raw UTMOSv2 in the collection.",
+        metrics: [
+          ["Training set", "31.5 min GOLD+SILVER (44.1 kHz)"],
+          ["UTMOSv2", "2.668 (delta +0.399)"],
+          ["CER Whisper / Reazon-k2", "2.68% / 2.34%"],
+          ["ReDimNet margin", "+0.207"],
+          ["Hard clipping", "1.0%"],
+          ["Inference RTF", "0.030"]
         ],
         samples: [
-          { tag: "Dialogue", text: "ここからなら歩いて十分くらいだと思う。", url: "https://huggingface.co/vincentlalo/shokuhou-misaki-sbv2/resolve/main/samples/dialogue.wav" },
-          { tag: "Expressive", text: "また同じところで間違えたって？もう一度見せて。", url: "https://huggingface.co/vincentlalo/shokuhou-misaki-sbv2/resolve/main/samples/expressive.wav" },
-          { tag: "Character", text: "体力を使うのは得意じゃないの。そこはよろしく頼むわね。", url: "https://huggingface.co/vincentlalo/shokuhou-misaki-sbv2/resolve/main/samples/character.wav" }
+          { label: "Dialogue", text: "ここからなら歩いて十分くらいだと思う。", url: "https://huggingface.co/vincentlalo/shokuhou-misaki-sbv2/resolve/main/samples/dialogue.wav" },
+          { label: "Expressive", text: "また同じところで間違えたって？もう一度見せて。", url: "https://huggingface.co/vincentlalo/shokuhou-misaki-sbv2/resolve/main/samples/expressive.wav" },
+          { label: "Character", text: "体力を使うのは得意じゃないの。そこはよろしく頼むわね。", url: "https://huggingface.co/vincentlalo/shokuhou-misaki-sbv2/resolve/main/samples/character.wav" }
         ]
       },
       {
-        id: "mikoto",
         label: "Misaka Mikoto",
         repo: "vincentlalo/misaka-mikoto-sbv2",
-        desc: "Trained on 18.4 min GOLD+SILVER (288 utterances, 44.1 kHz). Lowest Faster-Whisper reading CER and highest ReDimNet speaker margin.",
-        badges: [
-          ["UTMOSv2", "2.443 (Δ +0.384)"],
-          ["CER Whisper", "2.12%"],
-          ["ReDimNet Margin", "+0.245"],
-          ["ABX PQ", "7.67"],
-          ["RTF", "0.032"]
+        summary: "Trained on 288 curated utterances, achieving the lowest Faster-Whisper reading CER and widest ReDimNet speaker margin.",
+        metrics: [
+          ["Training set", "18.4 min GOLD+SILVER (44.1 kHz)"],
+          ["UTMOSv2", "2.443 (delta +0.384)"],
+          ["CER Whisper / Reazon-k2", "2.12% / 2.80%"],
+          ["ReDimNet margin", "+0.245"],
+          ["Audiobox PQ", "7.67"],
+          ["Inference RTF", "0.032"]
         ],
         samples: [
-          { tag: "Dialogue", text: "帰り道にコンビニへ寄るけど、何かいる？", url: "https://huggingface.co/vincentlalo/misaka-mikoto-sbv2/resolve/main/samples/dialogue.wav" },
-          { tag: "Expressive", text: "ねえ、静かに。廊下から何か聞こえない？", url: "https://huggingface.co/vincentlalo/misaka-mikoto-sbv2/resolve/main/samples/expressive.wav" },
-          { tag: "Character", text: "私も行く。遠回りなら案内できるから。", url: "https://huggingface.co/vincentlalo/misaka-mikoto-sbv2/resolve/main/samples/character.wav" }
+          { label: "Dialogue", text: "帰り道にコンビニへ寄るけど、何かいる？", url: "https://huggingface.co/vincentlalo/misaka-mikoto-sbv2/resolve/main/samples/dialogue.wav" },
+          { label: "Expressive", text: "ねえ、静かに。廊下から何か聞こえない？", url: "https://huggingface.co/vincentlalo/misaka-mikoto-sbv2/resolve/main/samples/expressive.wav" },
+          { label: "Character", text: "私も行く。遠回りなら案内できるから。", url: "https://huggingface.co/vincentlalo/misaka-mikoto-sbv2/resolve/main/samples/character.wav" }
         ]
       },
       {
-        id: "haruhi",
         label: "Suzumiya Haruhi",
         repo: "vincentlalo/suzumiya-haruhi-sbv2",
-        desc: "Trained on 87.1 min GOLD (polyphase-upsampled 22.05 → 44.1 kHz). Matches real source audio UTMOSv2 ceiling (Δ -0.005).",
-        badges: [
-          ["UTMOSv2", "2.084 (Δ -0.005)"],
-          ["CER Reazon-k2", "2.43%"],
-          ["ReDimNet Margin", "+0.238"],
-          ["ABX PQ", "7.53"],
-          ["RTF", "0.042"]
+        summary: "Trained on polyphase-upsampled 22.05 to 44.1 kHz source audio, matching the real source recording UTMOSv2 ceiling.",
+        metrics: [
+          ["Training set", "87.1 min GOLD (22.05 to 44.1 kHz)"],
+          ["UTMOSv2", "2.084 (delta -0.005)"],
+          ["CER Whisper / Reazon-k2", "2.99% / 2.43%"],
+          ["ReDimNet margin", "+0.238"],
+          ["Audiobox PQ", "7.53"],
+          ["Inference RTF", "0.042"]
         ],
         samples: [
-          { tag: "Dialogue", text: "さっき届いた荷物は玄関に置いておいたよ。", url: "https://huggingface.co/vincentlalo/suzumiya-haruhi-sbv2/resolve/main/samples/dialogue.wav" },
-          { tag: "Expressive", text: "ちょっと、聞いてる？私、まだ話の途中だよ！", url: "https://huggingface.co/vincentlalo/suzumiya-haruhi-sbv2/resolve/main/samples/expressive.wav" },
-          { tag: "Character", text: "そんな顔しないで。面白いことしか起きないから。", url: "https://huggingface.co/vincentlalo/suzumiya-haruhi-sbv2/resolve/main/samples/character.wav" }
+          { label: "Dialogue", text: "さっき届いた荷物は玄関に置いておいたよ。", url: "https://huggingface.co/vincentlalo/suzumiya-haruhi-sbv2/resolve/main/samples/dialogue.wav" },
+          { label: "Expressive", text: "ちょっと、聞いてる？私、まだ話の途中だよ！", url: "https://huggingface.co/vincentlalo/suzumiya-haruhi-sbv2/resolve/main/samples/expressive.wav" },
+          { label: "Character", text: "そんな顔しないで。面白いことしか起きないから。", url: "https://huggingface.co/vincentlalo/suzumiya-haruhi-sbv2/resolve/main/samples/character.wav" }
         ]
       }
     ];
 
     const AB_PAIRS = [
-      { bucket: "dialogue", text: "古い鍵を拾ったんだけど、心当たりはある？", sbv2Sim: "0.741", gsv2Sim: "0.787" },
-      { bucket: "expressive", text: "別に……楽しみにしてたわけじゃないけど。", sbv2Sim: "0.742", gsv2Sim: "0.785" },
-      { bucket: "character", text: "ばらつきが大きいなら、平均値の話は一旦置いておきましょう。", sbv2Sim: "0.733", gsv2Sim: "0.814" },
-      { bucket: "long", text: "昨夜の雨で道がぬかるんでいたから、川沿いの近道を通るつもりだったけど、大きな通りに戻って駅まで歩くことにした。", sbv2Sim: "0.754", gsv2Sim: "0.791" }
+      { bucket: "Dialogue", key: "dialogue", text: "古い鍵を拾ったんだけど、心当たりはある？", sbv2Sim: "0.741", gsv2Sim: "0.787" },
+      { bucket: "Expressive", key: "expressive", text: "別に……楽しみにしてたわけじゃないけど。", sbv2Sim: "0.742", gsv2Sim: "0.785" },
+      { bucket: "Character", key: "character", text: "ばらつきが大きいなら、平均値の話は一旦置いておきましょう。", sbv2Sim: "0.733", gsv2Sim: "0.814" },
+      { bucket: "Long utterance", key: "long", text: "昨夜の雨で道がぬかるんでいたから、川沿いの近道を通るつもりだったけど、大きな通りに戻って駅まで歩くことにした。", sbv2Sim: "0.754", gsv2Sim: "0.791" }
     ];
 
+    // Single shared audio controller so only one clip plays at a time
+    const audio = new Audio();
+    let activeCtrl = null;
+
+    function fmtTime(sec) {
+      if (!Number.isFinite(sec) || sec < 0) return "0:00";
+      const m = Math.floor(sec / 60);
+      const s = Math.floor(sec % 60);
+      return `${m}:${String(s).padStart(2, "0")}`;
+    }
+
+    function stopActive() {
+      if (!activeCtrl) return;
+      activeCtrl.btn.classList.remove("playing");
+      activeCtrl.btn.innerHTML = PLAY_SVG;
+      activeCtrl.btn.setAttribute("aria-label", "Play sample");
+      activeCtrl = null;
+    }
+
+    audio.addEventListener("timeupdate", () => {
+      if (!activeCtrl || !audio.duration) return;
+      const pct = Math.min(100, (audio.currentTime / audio.duration) * 100);
+      activeCtrl.fill.style.width = `${pct}%`;
+      if (activeCtrl.timeEl) {
+        activeCtrl.timeEl.textContent = `${fmtTime(audio.currentTime)} / ${fmtTime(audio.duration)}`;
+      }
+    });
+
+    audio.addEventListener("ended", () => {
+      if (activeCtrl) {
+        activeCtrl.fill.style.width = "0%";
+        if (activeCtrl.timeEl && audio.duration) {
+          activeCtrl.timeEl.textContent = fmtTime(audio.duration);
+        }
+      }
+      stopActive();
+    });
+
+    function wirePlayer(btn, fill, scrub, timeEl, url) {
+      btn.innerHTML = PLAY_SVG;
+      btn.addEventListener("click", () => {
+        if (activeCtrl && activeCtrl.btn === btn) {
+          if (!audio.paused) {
+            audio.pause();
+            stopActive();
+            return;
+          }
+        }
+        stopActive();
+        if (audio.src !== url) {
+          audio.src = url;
+        }
+        activeCtrl = { btn, fill, timeEl };
+        btn.classList.add("playing");
+        btn.innerHTML = PAUSE_SVG;
+        btn.setAttribute("aria-label", "Pause sample");
+        audio.play().catch(() => stopActive());
+      });
+
+      scrub.addEventListener("click", (e) => {
+        if (!activeCtrl || activeCtrl.btn !== btn || !audio.duration) return;
+        const rect = scrub.getBoundingClientRect();
+        const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+        audio.currentTime = ratio * audio.duration;
+      });
+    }
+
+    // Render character tabs and panel
     const tabsEl = document.getElementById("char-tabs");
     const panelEl = document.getElementById("char-panel");
 
-    function renderChar(idx) {
+    function renderCharacter(idx) {
+      audio.pause();
+      stopActive();
       const c = CHARACTERS[idx];
-      document.querySelectorAll(".tab").forEach((b, i) => b.classList.toggle("active", i === idx));
+      tabsEl.querySelectorAll(".tab-btn").forEach((b, i) => {
+        b.setAttribute("aria-selected", i === idx ? "true" : "false");
+      });
+
       panelEl.innerHTML = `
-        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
-          <strong style="font-size:1.1rem;">${c.label}</strong>
-          <a href="https://huggingface.co/${c.repo}" target="_blank">🤗 ${c.repo} ↗</a>
+        <div class="char-meta">
+          <h3>${c.label}</h3>
+          <p>${c.summary}</p>
+          <ul class="metric-list">
+            ${c.metrics.map(([k, v]) => `<li><span class="metric-label">${k}</span><span class="metric-val">${v}</span></li>`).join("")}
+          </ul>
+          <a class="repo-link" href="https://huggingface.co/${c.repo}" target="_blank" rel="noopener">Open ${c.repo} on Hugging Face &rarr;</a>
         </div>
-        <p style="color:var(--muted); margin:6px 0 0; font-size:0.9rem;">${c.desc}</p>
-        <div class="badges">
-          ${c.badges.map(([k, v]) => `<span class="badge">${k}: <strong>${v}</strong></span>`).join("")}
-        </div>
-        <div class="sample-grid">
-          ${c.samples.map(s => `
-            <div class="sample-item">
-              <div class="sample-tag">${s.tag}</div>
-              <div class="sample-text">${s.text}</div>
-              <audio controls preload="none" src="${s.url}"></audio>
-            </div>
-          `).join("")}
-        </div>
+        <div class="track-list" id="char-tracks"></div>
       `;
+
+      const listEl = document.getElementById("char-tracks");
+      c.samples.forEach((s) => {
+        const row = document.createElement("div");
+        row.className = "track";
+        row.innerHTML = `
+          <button class="play-btn" type="button" aria-label="Play ${s.label}"></button>
+          <div>
+            <div class="track-head">
+              <span class="track-label">${s.label}</span>
+              <span class="track-time">Ready</span>
+            </div>
+            <div class="track-jp">${s.text}</div>
+            <div class="scrub-bar"><div class="scrub-rail"><div class="scrub-fill"></div></div></div>
+          </div>
+        `;
+        listEl.appendChild(row);
+        wirePlayer(
+          row.querySelector(".play-btn"),
+          row.querySelector(".scrub-fill"),
+          row.querySelector(".scrub-bar"),
+          row.querySelector(".track-time"),
+          s.url
+        );
+      });
     }
 
     CHARACTERS.forEach((c, idx) => {
       const btn = document.createElement("button");
-      btn.className = "tab" + (idx === 0 ? " active" : "");
+      btn.type = "button";
+      btn.className = "tab-btn";
+      btn.role = "tab";
       btn.textContent = c.label;
-      btn.onclick = () => renderChar(idx);
+      btn.setAttribute("aria-selected", idx === 0 ? "true" : "false");
+      btn.addEventListener("click", () => renderCharacter(idx));
       tabsEl.appendChild(btn);
     });
-    renderChar(0);
+    renderCharacter(0);
 
-    document.getElementById("ab-container").innerHTML = AB_PAIRS.map(p => `
-      <div class="ab-row">
-        <div class="sample-tag">${p.bucket}</div>
-        <div class="sample-text">${p.text}</div>
-        <div class="ab-cols">
-          <div>
-            <div class="ab-col-label">Style-BERT-VITS2 (e20, 32 kHz) · ReDimNet SIM <span>${p.sbv2Sim}</span></div>
-            <audio controls preload="none" src="audio/ab/${p.bucket}_sbv2.wav"></audio>
+    // Render A/B comparison rows
+    const abEl = document.getElementById("ab-container");
+    AB_PAIRS.forEach((p) => {
+      const row = document.createElement("div");
+      row.className = "ab-row";
+      row.innerHTML = `
+        <div class="ab-prompt-meta">${p.bucket}</div>
+        <div class="ab-prompt-jp">${p.text}</div>
+        <div class="ab-grid">
+          <div class="ab-cell" data-side="sbv2">
+            <button class="play-btn" type="button" aria-label="Play SBV2 ${p.bucket}"></button>
+            <div>
+              <div class="ab-model-head">
+                <span class="ab-model-name">Style-BERT-VITS2 (e20)</span>
+                <span class="ab-model-sim">SIM ${p.sbv2Sim}</span>
+              </div>
+              <div class="scrub-bar"><div class="scrub-rail"><div class="scrub-fill"></div></div></div>
+            </div>
           </div>
-          <div>
-            <div class="ab-col-label">GPT-SoVITS v2 (e10_e8, cut0, 32 kHz) · ReDimNet SIM <span>${p.gsv2Sim}</span></div>
-            <audio controls preload="none" src="audio/ab/${p.bucket}_gsv2.wav"></audio>
+          <div class="ab-cell" data-side="gsv2">
+            <button class="play-btn" type="button" aria-label="Play GPT-SoVITS v2 ${p.bucket}"></button>
+            <div>
+              <div class="ab-model-head">
+                <span class="ab-model-name">GPT-SoVITS v2 (e10 + e8)</span>
+                <span class="ab-model-sim">SIM <strong>${p.gsv2Sim}</strong></span>
+              </div>
+              <div class="scrub-bar"><div class="scrub-rail"><div class="scrub-fill"></div></div></div>
+            </div>
           </div>
         </div>
-      </div>
-    `).join("");
+      `;
+      abEl.appendChild(row);
+      const sbvCell = row.querySelector('[data-side="sbv2"]');
+      const gsvCell = row.querySelector('[data-side="gsv2"]');
+      wirePlayer(
+        sbvCell.querySelector(".play-btn"),
+        sbvCell.querySelector(".scrub-fill"),
+        sbvCell.querySelector(".scrub-bar"),
+        null,
+        `audio/ab/${p.key}_sbv2.wav`
+      );
+      wirePlayer(
+        gsvCell.querySelector(".play-btn"),
+        gsvCell.querySelector(".scrub-fill"),
+        gsvCell.querySelector(".scrub-bar"),
+        null,
+        `audio/ab/${p.key}_gsv2.wav`
+      );
+    });
   </script>
 </body>
 </html>
