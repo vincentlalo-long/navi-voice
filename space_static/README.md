@@ -6,7 +6,7 @@ colorTo: pink
 sdk: static
 pinned: false
 license: other
-short_description: Interactive audio showcase & 5-axis benchmark (SBV2 JP-Extra & GPT-SoVITS v2)
+short_description: Audio showcase & 5-axis benchmark (SBV2 & GPT-SoVITS v2)
 models:
   - vincentlalo/makise-kurisu-sbv2
   - vincentlalo/makise-kurisu-gsv2
