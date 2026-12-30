@@ -52,6 +52,21 @@ Measured on an **NVIDIA RTX 4060 Laptop GPU (8 GB VRAM)** using `scripts/run_tts
 
 ---
 
+## 2.5 Controlled Multi-Architecture Comparison (`kurisu` GOLD: SBV2 vs GPT-SoVITS v2)
+
+Trained on the exact same `kurisu` GOLD corpus (`1,657` utterances, `126.4 min`) and evaluated across **3 seeds (`42, 43, 44`)** at **matched `32 kHz`** (`40` shared naturalness prompts/model, `text_split_method="cut0"`, held-out reference clip `kurisu_00055.wav` for GPT-SoVITS v2, checkpoint `kurisu-e10.ckpt + kurisu_e8_s1672.pth` selected on a disjoint 15-prompt dev grid):
+
+| Model (3-seed mean ± std, 32 kHz) | HF Hub | CER Read (Whisper) ↓ | CER Read (Reazon-k2) ↓ | Fail >50% ↓ | ReDimNet SIM ↑ | Spk Margin ↑ | UTMOSv2 ↑ | ABX PQ ↑ | ABX CE ↑ | RTF ↓ | Peak VRAM |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Original recordings** (40) | — | 0.00% | 8.83% | 0.00% | 0.785 | +0.273 | 2.539 | 7.64 | 5.58 | — | — |
+| **SBV2 `JP-Extra`** (`e20_neutral`) | [makise-kurisu-sbv2](https://huggingface.co/vincentlalo/makise-kurisu-sbv2) | **2.82 ± 0.14%** | **4.15 ± 0.31%** | **0.48%** | 0.715 ± 0.001 | +0.140 ± 0.002 | **2.615 ± 0.043** | 7.66 ± 0.01 | 5.59 ± 0.01 | **0.038** | 1,940 MB |
+| **GPT-SoVITS v2** (`e10_e8`, `cut0`) | [makise-kurisu-gsv2](https://huggingface.co/vincentlalo/makise-kurisu-gsv2) | 4.70 ± 0.22% | 6.24 ± 0.05% | 2.14% | **0.751 ± 0.001** | **+0.272 ± 0.002** | 2.478 ± 0.041 | **7.85 ± 0.01** | **5.75 ± 0.01** | 0.229 | **1,777 MB** |
+
+- **Takeaway:** GPT-SoVITS v2 (`e10_e8`, `cut0`) leads decisively in speaker identity (`+0.272` margin, matching ground truth), Audiobox aesthetics (`PQ 7.85`, `CE 5.75`), and pure-Japanese authored buckets (`character 0.70%`, `dialogue 1.03%`, `expressive 2.71%`, `long 0.28%`). Style-BERT-VITS2 (`JP-Extra`) leads in overall CER (`2.82%`), `code_switch` (`9.83%` vs `39.33%`), `UTMOSv2` (`2.615` vs `2.478`), and inference speed (`~6×` faster).
+- **Caveats:** Compares full *"architecture + pretrained base"* stacks (SBV2 uses Japanese DeBERTa-v2; GPT-SoVITS v2 uses zero BERT features for Japanese); GPT-SoVITS v2 pitch (`245 Hz` median) depends on the single held-out reference clip; `code_switch` has only 5 prompts; Blind A/B human listening is still pending.
+
+---
+
 ## 3. Minimal SBV2 Inference Usage
 
 Place `<weights>.safetensors`, `config.json`, and `style_vectors.npy` in a character folder and load via [Style-Bert-VITS2](https://github.com/litagin02/Style-Bert-VITS2):
