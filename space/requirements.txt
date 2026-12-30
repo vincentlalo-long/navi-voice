@@ -1,0 +1,11 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.5.1+cpu
+torchaudio==2.5.1+cpu
+style-bert-vits2==2.5.0
+setuptools<81
+protobuf<5
+transformers>=4.46,<5
+huggingface_hub>=0.25,<1.0
+numpy<2.0
+soundfile
+scipy
