@@ -1,0 +1,30 @@
+[
+  {
+    "bucket": "dialogue",
+    "utt_id": "kurisu_dialogue_25",
+    "text": "古い鍵を拾ったんだけど、心当たりはある？",
+    "sbv2_sim": 0.741,
+    "gsv2_sim": 0.787
+  },
+  {
+    "bucket": "expressive",
+    "utt_id": "kurisu_expressive_35",
+    "text": "別に……楽しみにしてたわけじゃないけど。",
+    "sbv2_sim": 0.742,
+    "gsv2_sim": 0.785
+  },
+  {
+    "bucket": "character",
+    "utt_id": "kurisu_character_92",
+    "text": "ばらつきが大きいなら、平均値の話は一旦置いておきましょう。",
+    "sbv2_sim": 0.733,
+    "gsv2_sim": 0.814
+  },
+  {
+    "bucket": "long",
+    "utt_id": "kurisu_long_75",
+    "text": "昨夜の雨で道がぬかるんでいたから、川沿いの近道を通るつもりだったけど、大きな通りに戻って駅まで歩くことにした。",
+    "sbv2_sim": 0.754,
+    "gsv2_sim": 0.791
+  }
+]

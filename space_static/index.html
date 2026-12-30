@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Japanese Character TTS Showcase &amp; Benchmark — navi-voice</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --surface: #181b24;
+      --surface-2: #202534;
+      --border: #2c3347;
+      --text: #e8ecf4;
+      --muted: #98a2b8;
+      --accent: #7c8cff;
+      --accent-2: #f472b6;
+      --green: #34d399;
+      --amber: #fbbf24;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Sans", "Noto Sans JP", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 28px 20px 60px; }
+    header {
+      background: linear-gradient(135deg, rgba(124,140,255,0.14), rgba(244,114,182,0.12));
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 26px 28px;
+      margin-bottom: 28px;
+    }
+    header h1 { margin: 0 0 8px; font-size: 1.75rem; letter-spacing: -0.02em; }
+    header p { margin: 0 0 14px; color: var(--muted); max-width: 820px; }
+    .links { display: flex; flex-wrap: wrap; gap: 10px; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 6px 12px; border-radius: 999px;
+      background: var(--surface); border: 1px solid var(--border);
+      color: var(--text); font-size: 0.85rem; font-weight: 500;
+    }
+    .pill:hover { border-color: var(--accent); text-decoration: none; }
+    h2 { font-size: 1.25rem; margin: 30px 0 12px; display: flex; align-items: center; gap: 8px; }
+    .sub { color: var(--muted); font-size: 0.92rem; margin: -6px 0 16px; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+    .tab {
+      cursor: pointer; border: 1px solid var(--border); background: var(--surface);
+      color: var(--muted); padding: 9px 15px; border-radius: 10px; font-size: 0.9rem; font-weight: 600;
+      transition: all 0.15s ease;
+    }
+    .tab:hover { color: var(--text); border-color: var(--accent); }
+    .tab.active { background: var(--accent); color: #0c0e14; border-color: var(--accent); }
+    .card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 14px; padding: 20px; margin-bottom: 18px;
+    }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 16px; }
+    .badge {
+      font-size: 0.78rem; padding: 4px 10px; border-radius: 8px;
+      background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+    }
+    .badge strong { color: var(--green); }
+    .sample-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; }
+    .sample-item {
+      background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: 10px; padding: 12px 14px;
+    }
+    .sample-tag {
+      font-size: 0.76rem; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.04em; color: var(--accent-2); margin-bottom: 4px;
+    }
+    .sample-text { font-size: 0.92rem; margin-bottom: 10px; color: var(--text); }
+    audio { width: 100%; height: 36px; }
+    .ab-row {
+      background: var(--surface-2); border: 1px solid var(--border);
+      border-radius: 12px; padding: 14px 16px; margin-bottom: 12px;
+    }
+    .ab-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-top: 10px; }
+    .ab-col-label { font-size: 0.82rem; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+    .ab-col-label span { color: var(--green); }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+    th, td { padding: 9px 10px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
+    th:first-child, td:first-child, th:nth-child(2), td:nth-child(2) { text-align: left; }
+    th { color: var(--muted); font-weight: 600; background: var(--surface-2); }
+    td strong { color: var(--green); }
+    .caveat {
+      background: rgba(251, 191, 36, 0.08);
+      border: 1px solid rgba(251, 191, 36, 0.35);
+      border-radius: 12px; padding: 14px 16px; font-size: 0.86rem; color: #f3e4b8;
+      margin-top: 16px;
+    }
+    .caveat ul { margin: 6px 0 0 18px; padding: 0; }
+    footer {
+      margin-top: 32px; padding-top: 16px; border-top: 1px solid var(--border);
+      color: var(--muted); font-size: 0.82rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>🎙️ Japanese Character TTS Showcase &amp; 5-Axis Benchmark</h1>
+      <p>
+        Interactive audio showcase for 4 fine-tuned <strong>Style-BERT-VITS2 (JP-Extra)</strong> character voice models
+        (including a <strong>5-style supervised emotion</strong> flagship) and a controlled 3-seed head-to-head comparison
+        against <strong>GPT-SoVITS v2</strong> on the identical <code>kurisu</code> GOLD corpus.
+      </p>
+      <div class="links">
+        <a class="pill" href="https://huggingface.co/collections/vincentlalo/japanese-character-tts-style-bert-vits2-jp-extra-6b347cc3a451730222452fdb" target="_blank">📦 HF Collection (5 Models)</a>
+        <a class="pill" href="https://github.com/vincentlalo-long/navi-voice" target="_blank">💻 GitHub: navi-voice</a>
+        <a class="pill" href="https://github.com/vincentlalo-long/navi-voice/blob/main/space/app.py" target="_blank">🐍 Local/Colab Gradio App</a>
+      </div>
+    </header>
+
+    <h2>1. Character Voice Showcase (Style-BERT-VITS2 JP-Extra)</h2>
+    <p class="sub">Select a character below to audition verified 0%-CER, 0%-clipping samples hosted directly on each model repository.</p>
+
+    <div class="tabs" id="char-tabs"></div>
+    <div class="card" id="char-panel"></div>
+
+    <h2>2. Controlled Multi-Architecture Comparison: SBV2 vs GPT-SoVITS v2</h2>
+    <p class="sub">
+      Identical training set (<code>kurisu</code> GOLD: 1,657 utterances / 126.4 min), matched <code>32 kHz</code> sample rate,
+      3 seeds (<code>42, 43, 44</code>), 140 prompts, held-out reference clip &amp; <code>cut0</code> for GPT-SoVITS v2.
+    </p>
+
+    <div class="card">
+      <div style="font-weight: 600; margin-bottom: 10px;">Matched-Sentence Audio Audition (32 kHz, seed 42, same prompt)</div>
+      <div id="ab-container"></div>
+    </div>
+
+    <div class="card">
+      <div style="font-weight: 600; margin-bottom: 10px;">3-Seed Fair Benchmark Table (mean ± std, RTX 4060, 40 shared naturalness prompts)</div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Model (32 kHz)</th>
+              <th>Paradigm</th>
+              <th>CER Whisper ↓</th>
+              <th>CER Reazon-k2 ↓</th>
+              <th>Fail &gt;50% ↓</th>
+              <th>ReDimNet SIM ↑</th>
+              <th>Spk Margin ↑</th>
+              <th>UTMOSv2 ↑</th>
+              <th>ABX PQ ↑</th>
+              <th>ABX CE ↑</th>
+              <th>RTF ↓</th>
+              <th>Peak VRAM</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Original recordings</strong> (40)</td>
+              <td>Ground Truth</td>
+              <td>0.00%</td>
+              <td>8.83%</td>
+              <td>0.00%</td>
+              <td>0.785</td>
+              <td>+0.273</td>
+              <td>2.539</td>
+              <td>7.64</td>
+              <td>5.58</td>
+              <td>—</td>
+              <td>—</td>
+            </tr>
+            <tr>
+              <td><a href="https://huggingface.co/vincentlalo/makise-kurisu-sbv2" target="_blank">makise-kurisu-sbv2</a> (<code>e20</code>)</td>
+              <td>Non-AR (SBV2 JP-Extra)</td>
+              <td><strong>2.82 ± 0.14%</strong></td>
+              <td><strong>4.15 ± 0.31%</strong></td>
+              <td><strong>0.48%</strong></td>
+              <td>0.715 ± 0.001</td>
+              <td>+0.140 ± 0.002</td>
+              <td><strong>2.615 ± 0.043</strong></td>
+              <td>7.66 ± 0.01</td>
+              <td>5.59 ± 0.01</td>
+              <td><strong>0.038</strong></td>
+              <td>1,940 MB</td>
+            </tr>
+            <tr>
+              <td><a href="https://huggingface.co/vincentlalo/makise-kurisu-gsv2" target="_blank">makise-kurisu-gsv2</a> (<code>e10_e8</code>)</td>
+              <td>AR (GPT-SoVITS v2)</td>
+              <td>4.70 ± 0.22%</td>
+              <td>6.24 ± 0.05%</td>
+              <td>2.14%</td>
+              <td><strong>0.751 ± 0.001</strong></td>
+              <td><strong>+0.272 ± 0.002</strong></td>
+              <td>2.478 ± 0.041</td>
+              <td><strong>7.85 ± 0.01</strong></td>
+              <td><strong>5.75 ± 0.01</strong></td>
+              <td>0.229</td>
+              <td><strong>1,777 MB</strong></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="caveat">
+        <strong>Methodological Caveats:</strong>
+        <ul>
+          <li>Compares full <em>architecture + pretrained base</em> stacks: SBV2 JP-Extra uses Japanese DeBERTa-v2, whereas GPT-SoVITS v2 uses zero BERT features for Japanese and a predominantly Chinese-pretrained base.</li>
+          <li>GPT-SoVITS v2 output pitch (<code>245 Hz</code> median vs GT <code>289 Hz</code>) follows the single held-out reference clip (<code>5.4s</code>).</li>
+          <li>The <code>code_switch</code> bucket has only 5 prompts (SBV2 <code>9.83%</code> vs GSV2 <code>39.33%</code>); on pure-Japanese authored buckets (<code>character</code>, <code>dialogue</code>, <code>expressive</code>, <code>long</code>), GSV2 achieves lower CER (<code>0.28%–2.71%</code>).</li>
+          <li>Blind A/B human listening ratings have not yet been logged; all metrics above are automated.</li>
+        </ul>
+      </div>
+    </div>
+
+    <footer>
+      <strong>Disclaimer (Non-Commercial Research Only):</strong> All models and samples are unofficial, fan-made checkpoints strictly for personal, educational, and non-commercial research demonstration. Do not use to impersonate real individuals or voice actors, or for commercial, deceptive, or unlawful purposes. All character and voice rights belong to their respective owners and agencies.
+    </footer>
+  </div>
+
+  <script>
+    const CHARACTERS = [
+      {
+        id: "kurisu",
+        label: "Makise Kurisu (5 Styles)",
+        repo: "vincentlalo/makise-kurisu-sbv2",
+        desc: "Flagship model trained on 126.4 min GOLD (44.1 kHz) with 5 supervised emotion styles extracted from Phase 3 enrichment.",
+        badges: [
+          ["UTMOSv2", "2.645 (Δ +0.616)"],
+          ["CER Whisper", "3.04%"],
+          ["ReDimNet Margin", "+0.139"],
+          ["RTF", "0.037"],
+          ["Styles", "5 supervised"]
+        ],
+        samples: [
+          { tag: "Neutral (w=1.0)", text: "おはよう。実験の準備はもうできているの？", url: "https://huggingface.co/vincentlalo/makise-kurisu-sbv2/resolve/main/samples/neutral.wav" },
+          { tag: "Gentle (w=2.5)", text: "大丈夫、大丈夫。ゆっくり息を吐いて落ち着いて。", url: "https://huggingface.co/vincentlalo/makise-kurisu-sbv2/resolve/main/samples/gentle.wav" },
+          { tag: "Flustered (w=2.5)", text: "べ、別に……あなたのためにやったわけじゃないんだからね。", url: "https://huggingface.co/vincentlalo/makise-kurisu-sbv2/resolve/main/samples/flustered.wav" },
+          { tag: "Agitated (w=2.5)", text: "いい加減にして！何度同じことを言わせるのよ！", url: "https://huggingface.co/vincentlalo/makise-kurisu-sbv2/resolve/main/samples/agitated.wav" },
+          { tag: "Playful (w=2.5)", text: "ふふ、今日はあなたが先に気づいたんだね。", url: "https://huggingface.co/vincentlalo/makise-kurisu-sbv2/resolve/main/samples/playful.wav" }
+        ]
+      },
+      {
+        id: "misaki",
+        label: "Shokuhou Misaki",
+        repo: "vincentlalo/shokuhou-misaki-sbv2",
+        desc: "Trained on 31.5 min GOLD+SILVER (44.1 kHz) with group EBU R128 loudness normalization (-23 LUFS). Highest raw UTMOSv2 in the collection.",
+        badges: [
+          ["UTMOSv2", "2.668 (Δ +0.399)"],
+          ["CER Reazon-k2", "2.34%"],
+          ["ReDimNet Margin", "+0.207"],
+          ["Clipping", "1.0%"],
+          ["RTF", "0.030"]
+        ],
+        samples: [
+          { tag: "Dialogue", text: "ここからなら歩いて十分くらいだと思う。", url: "https://huggingface.co/vincentlalo/shokuhou-misaki-sbv2/resolve/main/samples/dialogue.wav" },
+          { tag: "Expressive", text: "また同じところで間違えたって？もう一度見せて。", url: "https://huggingface.co/vincentlalo/shokuhou-misaki-sbv2/resolve/main/samples/expressive.wav" },
+          { tag: "Character", text: "体力を使うのは得意じゃないの。そこはよろしく頼むわね。", url: "https://huggingface.co/vincentlalo/shokuhou-misaki-sbv2/resolve/main/samples/character.wav" }
+        ]
+      },
+      {
+        id: "mikoto",
+        label: "Misaka Mikoto",
+        repo: "vincentlalo/misaka-mikoto-sbv2",
+        desc: "Trained on 18.4 min GOLD+SILVER (288 utterances, 44.1 kHz). Lowest Faster-Whisper reading CER and highest ReDimNet speaker margin.",
+        badges: [
+          ["UTMOSv2", "2.443 (Δ +0.384)"],
+          ["CER Whisper", "2.12%"],
+          ["ReDimNet Margin", "+0.245"],
+          ["ABX PQ", "7.67"],
+          ["RTF", "0.032"]
+        ],
+        samples: [
+          { tag: "Dialogue", text: "帰り道にコンビニへ寄るけど、何かいる？", url: "https://huggingface.co/vincentlalo/misaka-mikoto-sbv2/resolve/main/samples/dialogue.wav" },
+          { tag: "Expressive", text: "ねえ、静かに。廊下から何か聞こえない？", url: "https://huggingface.co/vincentlalo/misaka-mikoto-sbv2/resolve/main/samples/expressive.wav" },
+          { tag: "Character", text: "私も行く。遠回りなら案内できるから。", url: "https://huggingface.co/vincentlalo/misaka-mikoto-sbv2/resolve/main/samples/character.wav" }
+        ]
+      },
+      {
+        id: "haruhi",
+        label: "Suzumiya Haruhi",
+        repo: "vincentlalo/suzumiya-haruhi-sbv2",
+        desc: "Trained on 87.1 min GOLD (polyphase-upsampled 22.05 → 44.1 kHz). Matches real source audio UTMOSv2 ceiling (Δ -0.005).",
+        badges: [
+          ["UTMOSv2", "2.084 (Δ -0.005)"],
+          ["CER Reazon-k2", "2.43%"],
+          ["ReDimNet Margin", "+0.238"],
+          ["ABX PQ", "7.53"],
+          ["RTF", "0.042"]
+        ],
+        samples: [
+          { tag: "Dialogue", text: "さっき届いた荷物は玄関に置いておいたよ。", url: "https://huggingface.co/vincentlalo/suzumiya-haruhi-sbv2/resolve/main/samples/dialogue.wav" },
+          { tag: "Expressive", text: "ちょっと、聞いてる？私、まだ話の途中だよ！", url: "https://huggingface.co/vincentlalo/suzumiya-haruhi-sbv2/resolve/main/samples/expressive.wav" },
+          { tag: "Character", text: "そんな顔しないで。面白いことしか起きないから。", url: "https://huggingface.co/vincentlalo/suzumiya-haruhi-sbv2/resolve/main/samples/character.wav" }
+        ]
+      }
+    ];
+
+    const AB_PAIRS = [
+      { bucket: "dialogue", text: "古い鍵を拾ったんだけど、心当たりはある？", sbv2Sim: "0.741", gsv2Sim: "0.787" },
+      { bucket: "expressive", text: "別に……楽しみにしてたわけじゃないけど。", sbv2Sim: "0.742", gsv2Sim: "0.785" },
+      { bucket: "character", text: "ばらつきが大きいなら、平均値の話は一旦置いておきましょう。", sbv2Sim: "0.733", gsv2Sim: "0.814" },
+      { bucket: "long", text: "昨夜の雨で道がぬかるんでいたから、川沿いの近道を通るつもりだったけど、大きな通りに戻って駅まで歩くことにした。", sbv2Sim: "0.754", gsv2Sim: "0.791" }
+    ];
+
+    const tabsEl = document.getElementById("char-tabs");
+    const panelEl = document.getElementById("char-panel");
+
+    function renderChar(idx) {
+      const c = CHARACTERS[idx];
+      document.querySelectorAll(".tab").forEach((b, i) => b.classList.toggle("active", i === idx));
+      panelEl.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+          <strong style="font-size:1.1rem;">${c.label}</strong>
+          <a href="https://huggingface.co/${c.repo}" target="_blank">🤗 ${c.repo} ↗</a>
+        </div>
+        <p style="color:var(--muted); margin:6px 0 0; font-size:0.9rem;">${c.desc}</p>
+        <div class="badges">
+          ${c.badges.map(([k, v]) => `<span class="badge">${k}: <strong>${v}</strong></span>`).join("")}
+        </div>
+        <div class="sample-grid">
+          ${c.samples.map(s => `
+            <div class="sample-item">
+              <div class="sample-tag">${s.tag}</div>
+              <div class="sample-text">${s.text}</div>
+              <audio controls preload="none" src="${s.url}"></audio>
+            </div>
+          `).join("")}
+        </div>
+      `;
+    }
+
+    CHARACTERS.forEach((c, idx) => {
+      const btn = document.createElement("button");
+      btn.className = "tab" + (idx === 0 ? " active" : "");
+      btn.textContent = c.label;
+      btn.onclick = () => renderChar(idx);
+      tabsEl.appendChild(btn);
+    });
+    renderChar(0);
+
+    document.getElementById("ab-container").innerHTML = AB_PAIRS.map(p => `
+      <div class="ab-row">
+        <div class="sample-tag">${p.bucket}</div>
+        <div class="sample-text">${p.text}</div>
+        <div class="ab-cols">
+          <div>
+            <div class="ab-col-label">Style-BERT-VITS2 (e20, 32 kHz) · ReDimNet SIM <span>${p.sbv2Sim}</span></div>
+            <audio controls preload="none" src="audio/ab/${p.bucket}_sbv2.wav"></audio>
+          </div>
+          <div>
+            <div class="ab-col-label">GPT-SoVITS v2 (e10_e8, cut0, 32 kHz) · ReDimNet SIM <span>${p.gsv2Sim}</span></div>
+            <audio controls preload="none" src="audio/ab/${p.bucket}_gsv2.wav"></audio>
+          </div>
+        </div>
+      </div>
+    `).join("");
+  </script>
+</body>
+</html>
